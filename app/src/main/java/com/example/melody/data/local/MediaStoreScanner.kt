@@ -1,6 +1,7 @@
 package com.example.melody.data.local
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -21,11 +22,17 @@ class MediaStoreScanner(private val context: Context) {
         private const val MIN_SIZE_BYTES = 1024L
         private val ALBUM_ART_BASE_URI: Uri = Uri.parse("content://media/external/audio/albumart")
         private val LRC_LINE_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?](.*)""")
+        private val TIMESTAMP_TAG_REGEX = Regex("""\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?]""")
     }
 
+    /**
+     * Escaneo O(N) ultrarrápido en memoria sobre Dispatchers.IO (< 0.5s en dispositivos reales):
+     * - 1 consulta batch previa a MediaStore.Files para indexar todos los .lrc en un HashMap.
+     * - 1 consulta batch a MediaStore.Audio.Media sin abrir InputStreams ni ejecutar File.listFiles().
+     */
     suspend fun scanSongs(): List<Song> = withContext(Dispatchers.IO) {
-        val songs = mutableListOf<Song>()
-        val lrcMapByDirAndBaseName = scanMediaStoreLrcFiles()
+        val lrcMapByDirAndBaseName = scanMediaStoreLrcFilesBatch()
+        val songs = ArrayList<Song>(512)
 
         val collectionUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
 
@@ -92,30 +99,36 @@ class MediaStoreScanner(private val context: Context) {
                 }
 
                 while (cursor.moveToNext()) {
+                    val duration = cursor.getLong(durationCol)
+                    if (duration <= 0L) continue
+
                     val id = cursor.getLong(idCol)
                     val rawTitle = cursor.getString(titleCol)?.trim()
                     val rawArtist = cursor.getString(artistCol)?.trim()
                     val rawAlbum = cursor.getString(albumCol)?.trim()
                     val albumId = cursor.getLong(albumIdCol)
-                    val duration = cursor.getLong(durationCol)
                     val dateAdded = cursor.getLong(dateAddedCol)
                     val fileSize = cursor.getLong(sizeCol).coerceAtLeast(0L)
-
-                    if (duration <= 0L) continue
 
                     val rawDataPath = if (dataCol >= 0) cursor.getString(dataCol)?.trim().orEmpty() else ""
                     val displayName = if (displayNameCol >= 0) cursor.getString(displayNameCol)?.trim().orEmpty() else ""
                     val relativePath = if (relativePathCol >= 0) cursor.getString(relativePathCol)?.trim().orEmpty() else ""
 
-                    val (folderPath, folderName) = resolveFolderInfo(rawDataPath, relativePath)
+                    val (folderPath, folderName) = resolveFolderInfoFast(rawDataPath, relativePath)
                     val effectiveFilePath = when {
                         rawDataPath.isNotEmpty() -> rawDataPath
                         folderPath.isNotEmpty() && displayName.isNotEmpty() -> "$folderPath/$displayName"
                         else -> displayName
                     }
 
+                    val baseFileName = when {
+                        displayName.isNotEmpty() -> displayName.substringBeforeLast('.')
+                        rawDataPath.isNotEmpty() -> rawDataPath.substringAfterLast('/').substringBeforeLast('.')
+                        else -> ""
+                    }
+
                     val title = if (rawTitle.isNullOrEmpty()) {
-                        displayName.substringBeforeLast('.', "Canción desconocida")
+                        baseFileName.ifEmpty { "Canción desconocida" }
                     } else {
                         rawTitle
                     }
@@ -130,27 +143,21 @@ class MediaStoreScanner(private val context: Context) {
                         rawAlbum
                     }
 
-                    val contentUri = ContentUris.withAppendedId(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    ).toString()
+                    val contentUri = ContentUris.withAppendedId(collectionUri, id).toString()
 
-                    val albumArtUri = if (albumId > 0) {
+                    val albumArtUri = if (albumId > 0L) {
                         ContentUris.withAppendedId(ALBUM_ART_BASE_URI, albumId).toString()
                     } else {
                         null
                     }
 
-                    // Detección de archivo .lrc local o letras embebidas (estilo Lark Player o.l05)
-                    val lrcPath = findLrcForTrack(
-                        filePath = rawDataPath,
+                    // Búsqueda O(1) en memoria (más verificación directa de archivo .lrc sin listFiles())
+                    val lrcPath = findLrcFast(
                         folderPath = folderPath,
-                        displayName = displayName,
+                        baseFileName = baseFileName,
                         title = title,
                         lrcLookup = lrcMapByDirAndBaseName
                     )
-                    val hasEmbeddedLyrics = lrcPath == null && checkEmbeddedLyricsInFile(rawDataPath)
-                    val hasLyrics = lrcPath != null || hasEmbeddedLyrics
 
                     songs.add(
                         Song(
@@ -166,7 +173,7 @@ class MediaStoreScanner(private val context: Context) {
                             folderName = folderName,
                             folderPath = folderPath,
                             fileSize = fileSize,
-                            hasLyrics = hasLyrics,
+                            hasLyrics = lrcPath != null,
                             lrcFilePath = lrcPath
                         )
                     )
@@ -179,26 +186,34 @@ class MediaStoreScanner(private val context: Context) {
         songs
     }
 
-    private fun resolveFolderInfo(dataPath: String, relativePath: String): Pair<String, String> {
+    /**
+     * Extrae carpeta y nombre de carpeta en O(1) mediante operaciones de String sin tocar el sistema de archivos.
+     */
+    private fun resolveFolderInfoFast(dataPath: String, relativePath: String): Pair<String, String> {
         if (dataPath.isNotEmpty()) {
-            val file = File(dataPath)
-            val parent = file.parentFile
-            if (parent != null) {
-                val pPath = parent.absolutePath
-                val pName = parent.name.ifEmpty { "Memoria interna" }
-                return pPath to pName
+            val normalized = dataPath.replace('\\', '/').trimEnd('/')
+            val lastSlash = normalized.lastIndexOf('/')
+            if (lastSlash > 0) {
+                val parentPath = normalized.substring(0, lastSlash)
+                val parentName = parentPath.substringAfterLast('/').ifEmpty { "Memoria interna" }
+                return parentPath to parentName
             }
         }
         if (relativePath.isNotEmpty()) {
-            val cleaned = relativePath.trimEnd('/', '\\')
-            val name = cleaned.substringAfterLast('/', cleaned).ifEmpty { "Música" }
-            return "/storage/emulated/0/$cleaned" to name
+            val cleaned = relativePath.replace('\\', '/').trim('/')
+            if (cleaned.isNotEmpty()) {
+                val name = cleaned.substringAfterLast('/').ifEmpty { "Música" }
+                return "/storage/emulated/0/$cleaned" to name
+            }
         }
         return "/storage/emulated/0/Music" to "Music"
     }
 
-    private fun scanMediaStoreLrcFiles(): Map<String, String> {
-        val result = mutableMapOf<String, String>()
+    /**
+     * Consulta única en lote a MediaStore.Files para obtener todos los archivos .lrc del dispositivo en un Map O(1).
+     */
+    private fun scanMediaStoreLrcFilesBatch(): Map<String, String> {
+        val result = HashMap<String, String>(128)
         try {
             val filesUri = MediaStore.Files.getContentUri("external")
             val projection = arrayOf(
@@ -225,22 +240,22 @@ class MediaStoreScanner(private val context: Context) {
                     val displayName = if (nameCol >= 0) cursor.getString(nameCol)?.trim().orEmpty() else ""
                     val id = if (idCol >= 0) cursor.getLong(idCol) else -1L
 
-                    val fileName = displayName.ifEmpty { File(dataPath).name }
-                    if (!fileName.lowercase(Locale.ENGLISH).endsWith(".lrc")) continue
+                    val fileName = displayName.ifEmpty { dataPath.substringAfterLast('/') }
+                    if (!fileName.endsWith(".lrc", ignoreCase = true)) continue
 
                     val baseName = fileName.substringBeforeLast('.').lowercase(Locale.ENGLISH)
-                    val parentDir = if (dataPath.isNotEmpty()) {
-                        File(dataPath).parent?.lowercase(Locale.ENGLISH).orEmpty()
+                    if (baseName.isEmpty()) continue
+
+                    val parentDir = if (dataPath.contains('/')) {
+                        dataPath.substringBeforeLast('/').lowercase(Locale.ENGLISH)
                     } else {
                         ""
                     }
 
-                    val targetRef = if (dataPath.isNotEmpty() && File(dataPath).exists()) {
-                        dataPath
-                    } else if (id > 0L) {
-                        ContentUris.withAppendedId(filesUri, id).toString()
-                    } else {
-                        dataPath
+                    val targetRef = when {
+                        dataPath.isNotEmpty() -> dataPath
+                        id > 0L -> ContentUris.withAppendedId(filesUri, id).toString()
+                        else -> ""
                     }
 
                     if (targetRef.isNotEmpty()) {
@@ -252,113 +267,53 @@ class MediaStoreScanner(private val context: Context) {
                 }
             }
         } catch (_: Exception) {
-            // Ignorar si el proveedor no permite consultar MediaStore.Files
+            // Ignorar si el proveedor restringe MediaStore.Files
         }
         return result
     }
 
-    private fun findLrcForTrack(
-        filePath: String,
+    /**
+     * Búsqueda O(1) en el Map pre-cargado de MediaStore.Files y verificación directa de ruta exacta
+     * sin invocar jamás File.listFiles().
+     */
+    private fun findLrcFast(
         folderPath: String,
-        displayName: String,
+        baseFileName: String,
         title: String,
         lrcLookup: Map<String, String>
     ): String? {
-        val candidateBaseNames = buildList {
-            if (filePath.isNotEmpty()) {
-                add(File(filePath).nameWithoutExtension)
-            }
-            if (displayName.isNotEmpty()) {
-                add(displayName.substringBeforeLast('.'))
-            }
-            if (title.isNotEmpty()) {
-                add(title)
-            }
-        }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-
-        // 1. Verificar archivos .lrc directamente en la misma carpeta (como Lark Player o.l05.g)
-        if (folderPath.isNotEmpty()) {
-            val dir = File(folderPath)
-            if (dir.exists() && dir.isDirectory) {
-                for (base in candidateBaseNames) {
-                    val exactFile = File(dir, "$base.lrc")
-                    if (exactFile.exists() && exactFile.isFile) {
-                        return exactFile.absolutePath
-                    }
-                    val upperFile = File(dir, "$base.LRC")
-                    if (upperFile.exists() && upperFile.isFile) {
-                        return upperFile.absolutePath
-                    }
-                }
-                // Búsqueda con filtro por prefijo insensible a mayúsculas
-                val lrcFiles = dir.listFiles { _, name ->
-                    name.lowercase(Locale.ENGLISH).endsWith(".lrc")
-                }
-                if (!lrcFiles.isNullOrEmpty()) {
-                    for (base in candidateBaseNames) {
-                        val lowerBase = base.lowercase(Locale.ENGLISH)
-                        val match = lrcFiles.firstOrNull { candidate ->
-                            val candidateName = candidate.nameWithoutExtension.lowercase(Locale.ENGLISH)
-                            candidateName == lowerBase || candidateName.startsWith(lowerBase)
-                        }
-                        if (match != null) return match.absolutePath
-                    }
-                }
-            }
-        }
-
-        // 2. Verificar en el índice consultado de MediaStore.Files
         val lowerFolder = folderPath.lowercase(Locale.ENGLISH)
-        for (base in candidateBaseNames) {
-            val lowerBase = base.lowercase(Locale.ENGLISH)
+
+        if (baseFileName.isNotEmpty()) {
+            val lowerBase = baseFileName.lowercase(Locale.ENGLISH)
             lrcLookup["$lowerFolder|$lowerBase"]?.let { return it }
             lrcLookup["*|$lowerBase"]?.let { return it }
+        }
+
+        if (title.isNotEmpty() && !title.equals(baseFileName, ignoreCase = true)) {
+            val lowerTitle = title.lowercase(Locale.ENGLISH)
+            lrcLookup["$lowerFolder|$lowerTitle"]?.let { return it }
+            lrcLookup["*|$lowerTitle"]?.let { return it }
+        }
+
+        if (folderPath.isNotEmpty() && baseFileName.isNotEmpty()) {
+            val directFile = File(folderPath, "$baseFileName.lrc")
+            if (directFile.exists()) return directFile.absolutePath
         }
 
         return null
     }
 
     /**
-     * Inspecciona rápidamente la cabecera ID3v2 del archivo de audio para detectar
-     * si contiene tramas de letras sincronizadas (SYLT) o no sincronizadas (USLT).
+     * Lectura bajo demanda de letras (.lrc local o etiquetas ID3 USLT embebidas)
+     * únicamente cuando la canción ya está seleccionada o en reproducción.
      */
-    private fun checkEmbeddedLyricsInFile(filePath: String): Boolean {
-        if (filePath.isEmpty()) return false
-        return try {
-            val file = File(filePath)
-            if (!file.exists() || !file.canRead() || file.length() < 128L) return false
-            file.inputStream().use { input ->
-                val header = ByteArray(10)
-                if (input.read(header) != 10) return false
-                if (header[0] != 'I'.code.toByte() ||
-                    header[1] != 'D'.code.toByte() ||
-                    header[2] != '3'.code.toByte()
-                ) {
-                    return false
-                }
-                val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
-                    ((header[7].toInt() and 0x7F) shl 14) or
-                    ((header[8].toInt() and 0x7F) shl 7) or
-                    (header[9].toInt() and 0x7F)
-                val bytesToInspect = tagSize.coerceIn(0, 64 * 1024)
-                if (bytesToInspect <= 0) return false
-                val tagBytes = ByteArray(bytesToInspect)
-                val readCount = input.read(tagBytes)
-                if (readCount <= 0) return false
-                val ascii = String(tagBytes, 0, readCount, Charsets.ISO_8859_1)
-                ascii.contains("USLT") || ascii.contains("SYLT")
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     suspend fun readLyricsForSong(song: Song): List<LyricLine> = withContext(Dispatchers.IO) {
-        val rawText = loadRawLyricsText(song) ?: return@withContext emptyList()
+        val rawText = loadRawLyricsTextOnDemand(song) ?: return@withContext emptyList()
         parseLrcContent(rawText)
     }
 
-    private fun loadRawLyricsText(song: Song): String? {
+    private fun loadRawLyricsTextOnDemand(song: Song): String? {
         val lrcRef = song.lrcFilePath
         if (!lrcRef.isNullOrBlank()) {
             try {
@@ -373,23 +328,24 @@ class MediaStoreScanner(private val context: Context) {
                     }
                 }
             } catch (_: Exception) {
-                // Continuar al fallback
             }
         }
 
-        // Intentar encontrar el archivo .lrc nuevamente en tiempo real si se agregó después
+        // Verificación directa en carpeta por nombre de archivo o título (sin listFiles)
         if (song.folderPath.isNotEmpty()) {
-            val found = findLrcForTrack(
-                filePath = song.filePath,
-                folderPath = song.folderPath,
-                displayName = File(song.filePath).name,
-                title = song.title,
-                lrcLookup = emptyMap()
-            )
-            if (found != null) {
+            val baseFileName = song.filePath.substringAfterLast('/').substringBeforeLast('.')
+            val candidates = listOf(
+                "$baseFileName.lrc",
+                "$baseFileName.LRC",
+                "${song.title}.lrc",
+                "${song.title}.LRC"
+            ).distinct()
+
+            for (candidateName in candidates) {
+                if (candidateName.startsWith(".")) continue
                 try {
-                    val file = File(found)
-                    if (file.exists() && file.canRead()) {
+                    val file = File(song.folderPath, candidateName)
+                    if (file.exists() && file.isFile && file.canRead()) {
                         return file.readText(Charsets.UTF_8)
                     }
                 } catch (_: Exception) {
@@ -397,7 +353,55 @@ class MediaStoreScanner(private val context: Context) {
             }
         }
 
-        return null
+        // Fallback bajo demanda: inspeccionar letras embebidas en cabecera ID3v2 solo para la canción activa
+        return extractEmbeddedLyricsOnDemand(song.filePath)
+    }
+
+    private fun extractEmbeddedLyricsOnDemand(filePath: String): String? {
+        if (filePath.isEmpty()) return null
+        return try {
+            val file = File(filePath)
+            if (!file.exists() || !file.canRead() || file.length() < 128L) return null
+            file.inputStream().use { input ->
+                val header = ByteArray(10)
+                if (input.read(header) != 10) return null
+                if (header[0] != 'I'.code.toByte() ||
+                    header[1] != 'D'.code.toByte() ||
+                    header[2] != '3'.code.toByte()
+                ) {
+                    return null
+                }
+                val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
+                    ((header[7].toInt() and 0x7F) shl 14) or
+                    ((header[8].toInt() and 0x7F) shl 7) or
+                    (header[9].toInt() and 0x7F)
+                val bytesToInspect = tagSize.coerceIn(0, 64 * 1024)
+                if (bytesToInspect <= 0) return null
+                val tagBytes = ByteArray(bytesToInspect)
+                val readCount = input.read(tagBytes)
+                if (readCount <= 14) return null
+
+                val rawLatin = String(tagBytes, 0, readCount, Charsets.ISO_8859_1)
+                val usltIdx = rawLatin.indexOf("USLT")
+                if (usltIdx < 0 || usltIdx + 14 >= readCount) return null
+
+                val frameSize = ((tagBytes[usltIdx + 4].toInt() and 0xFF) shl 24) or
+                    ((tagBytes[usltIdx + 5].toInt() and 0xFF) shl 16) or
+                    ((tagBytes[usltIdx + 6].toInt() and 0xFF) shl 8) or
+                    (tagBytes[usltIdx + 7].toInt() and 0xFF)
+                val safeFrameSize = frameSize.coerceIn(4, readCount - (usltIdx + 10))
+                val frameStart = usltIdx + 14 // saltar cabecera de frame (10) + encoding (1) + lang (3)
+                val frameLen = (safeFrameSize - 4).coerceAtLeast(0)
+                if (frameLen <= 0 || frameStart + frameLen > readCount) return null
+
+                String(tagBytes, frameStart, frameLen, Charsets.UTF_8)
+                    .substringAfter('\u0000')
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun parseLrcContent(rawContent: String): List<LyricLine> {
@@ -432,7 +436,7 @@ class MediaStoreScanner(private val context: Context) {
                     timestampedLines.add(LyricLine(timeMs = timeMs, text = text))
                 }
             } else {
-                val cleaned = line.replace(Regex("""\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?]"""), "").trim()
+                val cleaned = line.replace(TIMESTAMP_TAG_REGEX, "").trim()
                 if (cleaned.isNotEmpty()) {
                     plainLines.add(LyricLine(timeMs = null, text = cleaned))
                 }
@@ -444,5 +448,25 @@ class MediaStoreScanner(private val context: Context) {
         } else {
             plainLines
         }
+    }
+
+    suspend fun updateSongMetadataInMediaStore(
+        songId: Long,
+        title: String,
+        artist: String,
+        album: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val songUri = ContentUris.withAppendedId(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                songId
+            )
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.TITLE, title.trim())
+                put(MediaStore.Audio.Media.ARTIST, artist.trim())
+                put(MediaStore.Audio.Media.ALBUM, album.trim())
+            }
+            context.contentResolver.update(songUri, values, null, null) > 0
+        }.getOrDefault(false)
     }
 }

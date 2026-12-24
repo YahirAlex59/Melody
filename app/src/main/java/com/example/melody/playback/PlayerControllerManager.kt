@@ -157,6 +157,30 @@ class PlayerControllerManager(private val context: Context) {
         }
     }
 
+    /**
+     * Ciclo único estilo Lark Player:
+     * Aleatorio -> Repetir todo -> Repetir una -> Aleatorio.
+     */
+    fun cyclePlaybackMode() {
+        val mediaController = controller ?: return
+        when {
+            mediaController.shuffleModeEnabled -> {
+                mediaController.shuffleModeEnabled = false
+                mediaController.repeatMode = Player.REPEAT_MODE_ALL
+            }
+
+            mediaController.repeatMode == Player.REPEAT_MODE_ONE -> {
+                mediaController.shuffleModeEnabled = true
+                mediaController.repeatMode = Player.REPEAT_MODE_ALL
+            }
+
+            else -> {
+                mediaController.shuffleModeEnabled = false
+                mediaController.repeatMode = Player.REPEAT_MODE_ONE
+            }
+        }
+    }
+
     fun release() {
         controller?.let { mediaController ->
             listeners.forEach { mediaController.removeListener(it) }

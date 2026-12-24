@@ -23,6 +23,16 @@ enum class SleepTimerOption(
     END_OF_TRACK("Al terminar la canción actual", -1)
 }
 
+enum class VisualizerStyle(
+    val label: String,
+    val description: String
+) {
+    NONE("Desactivado", "Carátula tradicional sin espectro"),
+    CIRCULAR_SPECTRUM("Espectro Circular", "Anillo dinámico de barras alrededor de la carátula"),
+    BARS_SPECTRUM("Barras de Frecuencia", "Barras de espectro simétricas reactivas al ritmo"),
+    WAVEFORM("Onda", "Forma de onda animada sobre la carátula")
+}
+
 enum class EqualizerPreset(
     val label: String,
     val bandLevelsMillibels: List<Int>

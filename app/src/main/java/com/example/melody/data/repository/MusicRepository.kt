@@ -8,6 +8,8 @@ import com.example.melody.data.local.PlaybackStatsEntity
 import com.example.melody.data.local.PlaylistDao
 import com.example.melody.data.local.PlaylistEntity
 import com.example.melody.data.local.PlaylistSongCrossRef
+import com.example.melody.data.local.SongMetadataOverrideDao
+import com.example.melody.data.local.SongMetadataOverrideEntity
 import com.example.melody.domain.model.LyricLine
 import com.example.melody.domain.model.Playlist
 import com.example.melody.domain.model.Song
@@ -19,7 +21,8 @@ class MusicRepository(
     private val mediaStoreScanner: MediaStoreScanner,
     private val favoriteSongDao: FavoriteSongDao,
     private val playlistDao: PlaylistDao,
-    private val playbackStatsDao: PlaybackStatsDao
+    private val playbackStatsDao: PlaybackStatsDao,
+    private val songMetadataOverrideDao: SongMetadataOverrideDao
 ) {
 
     val favoriteSongIdsFlow: Flow<Set<Long>> = favoriteSongDao.getAllFavorites()
@@ -27,6 +30,10 @@ class MusicRepository(
 
     val playbackStatsMapFlow: Flow<Map<Long, PlaybackStatsEntity>> = playbackStatsDao.getAllStats()
         .map { list -> list.associateBy { it.songId } }
+
+    val metadataOverridesMapFlow: Flow<Map<Long, SongMetadataOverrideEntity>> =
+        songMetadataOverrideDao.getAllOverrides()
+            .map { list -> list.associateBy { it.songId } }
 
     val playlistsMetadataFlow: Flow<List<Playlist>> = combine(
         playlistDao.getAllPlaylists(),
@@ -52,6 +59,40 @@ class MusicRepository(
 
     suspend fun readLyricsForSong(song: Song): List<LyricLine> {
         return mediaStoreScanner.readLyricsForSong(song)
+    }
+
+    suspend fun saveSongMetadataOverride(
+        songId: Long,
+        title: String,
+        artist: String,
+        album: String
+    ) {
+        val cleanTitle = title.trim().takeIf { it.isNotEmpty() }
+        val cleanArtist = artist.trim().takeIf { it.isNotEmpty() }
+        val cleanAlbum = album.trim().takeIf { it.isNotEmpty() }
+
+        songMetadataOverrideDao.upsertOverride(
+            SongMetadataOverrideEntity(
+                songId = songId,
+                customTitle = cleanTitle,
+                customArtist = cleanArtist,
+                customAlbum = cleanAlbum,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+
+        if (cleanTitle != null && cleanArtist != null && cleanAlbum != null) {
+            mediaStoreScanner.updateSongMetadataInMediaStore(
+                songId = songId,
+                title = cleanTitle,
+                artist = cleanArtist,
+                album = cleanAlbum
+            )
+        }
+    }
+
+    suspend fun resetSongMetadataOverride(songId: Long) {
+        songMetadataOverrideDao.deleteOverrideForSong(songId)
     }
 
     suspend fun toggleFavorite(songId: Long) {

@@ -10,9 +10,10 @@ import androidx.room.RoomDatabase
         FavoriteSongEntity::class,
         PlaylistEntity::class,
         PlaylistSongCrossRef::class,
-        PlaybackStatsEntity::class
+        PlaybackStatsEntity::class,
+        SongMetadataOverrideEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MelodyDatabase : RoomDatabase() {
@@ -20,6 +21,7 @@ abstract class MelodyDatabase : RoomDatabase() {
     abstract fun favoriteSongDao(): FavoriteSongDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun playbackStatsDao(): PlaybackStatsDao
+    abstract fun songMetadataOverrideDao(): SongMetadataOverrideDao
 
     companion object {
         @Volatile

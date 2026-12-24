@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import com.example.melody.data.local.MediaStoreScanner
 import com.example.melody.data.local.MelodyDatabase
 import com.example.melody.data.local.PlaybackStatsEntity
+import com.example.melody.data.local.SongMetadataOverrideEntity
 import com.example.melody.data.repository.MusicRepository
 import com.example.melody.domain.model.AlbumGroup
 import com.example.melody.domain.model.ArtistGroup
@@ -26,6 +27,7 @@ import com.example.melody.domain.model.Playlist
 import com.example.melody.domain.model.SleepTimerOption
 import com.example.melody.domain.model.Song
 import com.example.melody.domain.model.SortOption
+import com.example.melody.domain.model.VisualizerStyle
 import com.example.melody.playback.AudioEffectsManager
 import com.example.melody.playback.PlayerControllerManager
 import com.example.melody.playback.PlayerControllerManager.Companion.toSongOrNull
@@ -40,6 +42,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 data class PlayerUiState(
+    val rawSongs: List<Song> = emptyList(),
     val allSongs: List<Song> = emptyList(),
     val filteredSongs: List<Song> = emptyList(),
     val hiddenSongs: List<Song> = emptyList(),
@@ -53,6 +56,7 @@ data class PlayerUiState(
     val recentlyPlayedSongs: List<Song> = emptyList(),
     val songsWithLyrics: List<Song> = emptyList(),
     val playbackStats: Map<Long, PlaybackStatsEntity> = emptyMap(),
+    val metadataOverrides: Map<Long, SongMetadataOverrideEntity> = emptyMap(),
     val playlists: List<Playlist> = emptyList(),
     val searchQuery: String = "",
     val sortOption: SortOption = SortOption.DATE_ADDED,
@@ -71,6 +75,7 @@ data class PlayerUiState(
     val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
     val sleepTimerRemainingMs: Long = 0L,
     val equalizerState: EqualizerUiState = EqualizerUiState(),
+    val visualizerStyle: VisualizerStyle = VisualizerStyle.CIRCULAR_SPECTRUM,
     val currentPosition: Long = 0L,
     val duration: Long = 0L
 )
@@ -82,7 +87,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         mediaStoreScanner = MediaStoreScanner(application),
         favoriteSongDao = database.favoriteSongDao(),
         playlistDao = database.playlistDao(),
-        playbackStatsDao = database.playbackStatsDao()
+        playbackStatsDao = database.playbackStatsDao(),
+        songMetadataOverrideDao = database.songMetadataOverrideDao()
     )
     private val controllerManager = PlayerControllerManager(application)
 
@@ -159,6 +165,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     init {
         observeFavorites()
         observePlaybackStats()
+        observeMetadataOverrides()
         observePlaylists()
         observeEqualizer()
         connectPlayerController()
@@ -204,6 +211,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             repository.playbackStatsMapFlow.collect { statsMap ->
                 _uiState.update { state ->
                     recomputeDerivedLibraryState(state.copy(playbackStats = statsMap))
+                }
+            }
+        }
+    }
+
+    private fun observeMetadataOverrides() {
+        viewModelScope.launch {
+            repository.metadataOverridesMapFlow.collect { overridesMap ->
+                _uiState.update { state ->
+                    recomputeDerivedLibraryState(state.copy(metadataOverrides = overridesMap))
                 }
             }
         }
@@ -259,7 +276,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { state ->
                 recomputeDerivedLibraryState(
                     state.copy(
-                        allSongs = scannedSongs,
+                        rawSongs = scannedSongs,
                         isLoading = false
                     )
                 )
@@ -322,11 +339,26 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun recomputeDerivedLibraryState(state: PlayerUiState): PlayerUiState {
+        val overrides = state.metadataOverrides
+        val mergedAllSongs = state.rawSongs.map { raw ->
+            val override = overrides[raw.id]
+            if (override == null) {
+                raw
+            } else {
+                raw.copy(
+                    title = override.customTitle?.takeIf { it.isNotBlank() } ?: raw.title,
+                    artist = override.customArtist?.takeIf { it.isNotBlank() } ?: raw.artist,
+                    album = override.customAlbum?.takeIf { it.isNotBlank() } ?: raw.album
+                )
+            }
+        }
+        val mergedById = mergedAllSongs.associateBy { it.id }
+
         val stats = state.playbackStats
-        val visibleSongs = state.allSongs.filter { song ->
+        val visibleSongs = mergedAllSongs.filter { song ->
             stats[song.id]?.isHidden != true
         }
-        val hiddenSongs = state.allSongs.filter { song ->
+        val hiddenSongs = mergedAllSongs.filter { song ->
             stats[song.id]?.isHidden == true
         }
 
@@ -358,7 +390,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             playlist.copy(songs = playlist.songIds.mapNotNull { visibleSongsMap[it] })
         }
 
+        val updatedCurrentSong = state.currentSong?.let { current ->
+            mergedById[current.id] ?: overrides[current.id]?.let { ov ->
+                current.copy(
+                    title = ov.customTitle?.takeIf { it.isNotBlank() } ?: current.title,
+                    artist = ov.customArtist?.takeIf { it.isNotBlank() } ?: current.artist,
+                    album = ov.customAlbum?.takeIf { it.isNotBlank() } ?: current.album
+                )
+            } ?: current
+        }
+
+        val updatedQueue = state.currentQueue.map { qSong ->
+            mergedById[qSong.id] ?: qSong
+        }
+
         return state.copy(
+            allSongs = mergedAllSongs,
             filteredSongs = filtered,
             hiddenSongs = hiddenSongs,
             folders = buildFolderGroups(filtered, state.groupSortOption, state.groupSortAscending),
@@ -368,7 +415,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             mostPlayedSongs = mostPlayed,
             recentlyPlayedSongs = recentlyPlayed,
             songsWithLyrics = withLyrics,
-            playlists = hydratedPlaylists
+            playlists = hydratedPlaylists,
+            currentSong = updatedCurrentSong,
+            currentQueue = updatedQueue
         )
     }
 
@@ -566,10 +615,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         controllerManager.cycleRepeatMode()
     }
 
+    fun cyclePlaybackMode() {
+        controllerManager.cyclePlaybackMode()
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         controllerManager.setPlaybackSpeed(clamped)
         _uiState.update { it.copy(playbackSpeed = clamped) }
+    }
+
+    fun setVisualizerStyle(style: VisualizerStyle) {
+        _uiState.update { it.copy(visualizerStyle = style) }
     }
 
     fun setSleepTimer(option: SleepTimerOption) {
@@ -641,6 +698,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         AudioEffectsManager.setBassBoostStrength(strength)
     }
 
+    fun saveSongMetadata(songId: Long, title: String, artist: String, album: String) {
+        viewModelScope.launch {
+            repository.saveSongMetadataOverride(
+                songId = songId,
+                title = title,
+                artist = artist,
+                album = album
+            )
+        }
+    }
+
+    fun resetSongMetadata(songId: Long) {
+        viewModelScope.launch {
+            repository.resetSongMetadataOverride(songId)
+        }
+    }
+
     fun toggleFavorite(songId: Long) {
         viewModelScope.launch {
             repository.toggleFavorite(songId)
@@ -694,7 +768,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun removeSongFromPlaylist(playlistId: Long, songId: Long) {
         viewModelScope.launch {
-            repository.removeSongFromPlaylist(playlistId, songId)
+            repository.removeSongFromPlaylist(playlistId = playlistId, songId = songId)
         }
     }
 

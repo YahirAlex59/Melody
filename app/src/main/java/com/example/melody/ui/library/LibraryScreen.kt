@@ -20,9 +20,16 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,8 +44,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,15 +64,16 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -72,7 +83,6 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,25 +100,53 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import com.example.melody.domain.model.AlbumGroup
 import com.example.melody.domain.model.ArtistGroup
 import com.example.melody.domain.model.FolderGroup
@@ -118,6 +156,7 @@ import com.example.melody.domain.model.Playlist
 import com.example.melody.domain.model.SmartPlaylistType
 import com.example.melody.domain.model.Song
 import com.example.melody.domain.model.SortOption
+import com.example.melody.domain.model.VisualizerStyle
 import com.example.melody.ui.theme.LarkBackgroundDark
 import com.example.melody.ui.theme.LarkBlueAccent
 import com.example.melody.ui.theme.LarkSurfaceDark
@@ -148,6 +187,10 @@ fun LibraryScreen(
     onCreatePlaylist: (String) -> Unit = {},
     onDeletePlaylist: (Long) -> Unit = {},
     onRemoveSongFromPlaylist: (Long, Long) -> Unit = { _, _ -> },
+    onSaveSongMetadata: (Long, String, String, String) -> Unit = { _, _, _, _ -> },
+    onResetSongMetadata: (Long) -> Unit = {},
+    onSetVisualizerStyle: (VisualizerStyle) -> Unit = {},
+    bottomContentPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -177,6 +220,7 @@ fun LibraryScreen(
     var songTargetPlaylistContextId by remember { mutableStateOf<Long?>(null) }
     var songTargetForPlaylist by remember { mutableStateOf<Song?>(null) }
     var songTargetForInfo by remember { mutableStateOf<Song?>(null) }
+    var songTargetForEdit by remember { mutableStateOf<Song?>(null) }
     var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
 
     // Estados de selección para vistas de detalle (Carpetas, Artistas, Álbumes, Playlists y Smart Playlists)
@@ -186,7 +230,47 @@ fun LibraryScreen(
     var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedSmartPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val tabs = LibraryTab.entries
     val activeTab = uiState.selectedLibraryTab
+    val initialPage = remember { tabs.indexOf(activeTab).coerceAtLeast(0) }
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { tabs.size })
+    val coroutineScope = rememberCoroutineScope()
+    val currentSelectedTab by rememberUpdatedState(activeTab)
+
+    val activeFolder = uiState.folders.find { it.folderPath == selectedFolderPath }
+    val activeArtist = uiState.artists.find { it.artistName == selectedArtistName }
+    val activeAlbum = uiState.albums.find { it.albumName == selectedAlbumName }
+    val activeSmartPlaylist = SmartPlaylistType.entries.find { it.id == selectedSmartPlaylistId }
+    val activePlaylist = uiState.playlists.find { it.id == selectedPlaylistId }
+
+    val isShowingDetail = when (activeTab) {
+        LibraryTab.FOLDERS -> activeFolder != null
+        LibraryTab.ARTISTS -> activeArtist != null
+        LibraryTab.ALBUMS -> activeAlbum != null
+        LibraryTab.PLAYLISTS -> activeSmartPlaylist != null || activePlaylist != null
+        LibraryTab.SONGS -> false
+    }
+
+    // Sincronización bidireccional: deslizar HorizontalPager -> actualizar pestaña activa
+    LaunchedEffect(pagerState.settledPage) {
+        val settledTab = tabs[pagerState.settledPage]
+        if (settledTab != currentSelectedTab) {
+            selectedFolderPath = null
+            selectedArtistName = null
+            selectedAlbumName = null
+            selectedPlaylistId = null
+            selectedSmartPlaylistId = null
+            onSelectTab(settledTab)
+        }
+    }
+
+    // Sincronización ante cambios externos de selectedLibraryTab sin provocar bucles
+    LaunchedEffect(activeTab) {
+        val targetIndex = tabs.indexOf(activeTab)
+        if (targetIndex >= 0 && pagerState.settledPage != targetIndex && !pagerState.isScrollInProgress) {
+            pagerState.animateScrollToPage(targetIndex)
+        }
+    }
 
     val isGroupRootView = (activeTab == LibraryTab.FOLDERS && selectedFolderPath == null) ||
         (activeTab == LibraryTab.ARTISTS && selectedArtistName == null) ||
@@ -326,43 +410,29 @@ fun LibraryScreen(
             )
         }
 
-        // Sub-navegación horizontal por Chips estilo MainFragment de Lark Player:
+        // Sub-navegación horizontal con píldora deslizante en tiempo real estilo Lark Player:
         // Canciones | Playlists | Carpetas | Artistas | Álbumes
-        LazyRow(
+        SlidingLibraryTabBar(
+            tabs = tabs,
+            activeTab = activeTab,
+            pagerState = pagerState,
+            onTabSelected = { index, tab ->
+                selectedFolderPath = null
+                selectedArtistName = null
+                selectedAlbumName = null
+                selectedPlaylistId = null
+                selectedSmartPlaylistId = null
+                onSelectTab(tab)
+                coroutineScope.launch {
+                    pagerState.animateScrollToPage(index)
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(LibraryTab.entries) { tab ->
-                val selected = tab == activeTab
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable {
-                            selectedFolderPath = null
-                            selectedArtistName = null
-                            selectedAlbumName = null
-                            selectedPlaylistId = null
-                            selectedSmartPlaylistId = null
-                            onSelectTab(tab)
-                        },
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (selected) LarkBlueAccent else LarkSurfaceDark
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) Color(0xFF06131C) else LarkTextSecondary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
+                .padding(vertical = 8.dp)
+        )
 
-        // Contenido principal según estado y Chip seleccionado
+        // Contenido principal según estado y navegación por deslizamiento (HorizontalPager)
         when {
             !uiState.hasPermission -> {
                 PermissionRequiredState(
@@ -387,234 +457,288 @@ fun LibraryScreen(
                 }
             }
 
-            uiState.allSongs.isEmpty() && activeTab != LibraryTab.PLAYLISTS -> {
-                EmptyLibraryState(
-                    isSearching = false,
-                    onRefresh = onRefresh
-                )
-            }
-
             else -> {
-                when (activeTab) {
-                    LibraryTab.SONGS -> {
-                        if (uiState.filteredSongs.isEmpty()) {
-                            EmptyLibraryState(
-                                isSearching = uiState.searchQuery.isNotBlank(),
-                                onRefresh = onRefresh
-                            )
-                        } else {
-                            SongsListContent(
-                                songs = uiState.filteredSongs,
-                                favoriteIds = uiState.favoriteSongIds,
-                                currentSong = uiState.currentSong,
-                                isPlaying = uiState.isPlaying,
-                                onSongClick = { song -> onSongClick(song, uiState.filteredSongs) },
-                                onPlayAll = {
-                                    if (uiState.filteredSongs.isNotEmpty()) {
-                                        onSongClick(uiState.filteredSongs.first(), uiState.filteredSongs)
-                                    }
-                                },
-                                onToggleFavorite = onToggleFavorite,
-                                onOpenSongMenu = { song ->
-                                    songTargetPlaylistContextId = null
-                                    songTargetForBottomSheet = song
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = !isShowingDetail,
+                    beyondViewportPageCount = 1,
+                    pageSpacing = 12.dp,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    when (tabs[page]) {
+                        LibraryTab.SONGS -> {
+                            when {
+                                uiState.allSongs.isEmpty() -> {
+                                    EmptyLibraryState(
+                                        isSearching = false,
+                                        onRefresh = onRefresh
+                                    )
                                 }
-                            )
-                        }
-                    }
 
-                    LibraryTab.FOLDERS -> {
-                        val activeFolder = uiState.folders.find { it.folderPath == selectedFolderPath }
-                        if (activeFolder != null) {
-                            BackHandler { selectedFolderPath = null }
-                            GroupSongsDetailView(
-                                title = activeFolder.folderName,
-                                subtitle = "${activeFolder.songCount} canciones • ${activeFolder.folderPath}",
-                                songs = activeFolder.songs,
-                                favoriteIds = uiState.favoriteSongIds,
-                                currentSong = uiState.currentSong,
-                                isPlaying = uiState.isPlaying,
-                                onBack = { selectedFolderPath = null },
-                                onPlayAll = {
-                                    if (activeFolder.songs.isNotEmpty()) {
-                                        onSongClick(activeFolder.songs.first(), activeFolder.songs)
-                                    }
-                                },
-                                onSongClick = { song -> onSongClick(song, activeFolder.songs) },
-                                onToggleFavorite = onToggleFavorite,
-                                onOpenSongMenu = { song ->
-                                    songTargetPlaylistContextId = null
-                                    songTargetForBottomSheet = song
+                                uiState.filteredSongs.isEmpty() -> {
+                                    EmptyLibraryState(
+                                        isSearching = uiState.searchQuery.isNotBlank(),
+                                        onRefresh = onRefresh
+                                    )
                                 }
-                            )
-                        } else {
-                            FoldersListContent(
-                                folders = uiState.folders,
-                                onFolderClick = { folder -> selectedFolderPath = folder.folderPath },
-                                onPlayFolder = { folder ->
-                                    if (folder.songs.isNotEmpty()) {
-                                        onSongClick(folder.songs.first(), folder.songs)
-                                    }
-                                }
-                            )
-                        }
-                    }
 
-                    LibraryTab.ARTISTS -> {
-                        val activeArtist = uiState.artists.find { it.artistName == selectedArtistName }
-                        if (activeArtist != null) {
-                            BackHandler { selectedArtistName = null }
-                            GroupSongsDetailView(
-                                title = activeArtist.artistName,
-                                subtitle = "${activeArtist.songCount} canciones",
-                                songs = activeArtist.songs,
-                                favoriteIds = uiState.favoriteSongIds,
-                                currentSong = uiState.currentSong,
-                                isPlaying = uiState.isPlaying,
-                                onBack = { selectedArtistName = null },
-                                onPlayAll = {
-                                    if (activeArtist.songs.isNotEmpty()) {
-                                        onSongClick(activeArtist.songs.first(), activeArtist.songs)
-                                    }
-                                },
-                                onSongClick = { song -> onSongClick(song, activeArtist.songs) },
-                                onToggleFavorite = onToggleFavorite,
-                                onOpenSongMenu = { song ->
-                                    songTargetPlaylistContextId = null
-                                    songTargetForBottomSheet = song
-                                }
-                            )
-                        } else {
-                            ArtistsListContent(
-                                artists = uiState.artists,
-                                onArtistClick = { artist -> selectedArtistName = artist.artistName },
-                                onPlayArtist = { artist ->
-                                    if (artist.songs.isNotEmpty()) {
-                                        onSongClick(artist.songs.first(), artist.songs)
-                                    }
-                                }
-                            )
-                        }
-                    }
-
-                    LibraryTab.ALBUMS -> {
-                        val activeAlbum = uiState.albums.find { it.albumName == selectedAlbumName }
-                        if (activeAlbum != null) {
-                            BackHandler { selectedAlbumName = null }
-                            GroupSongsDetailView(
-                                title = activeAlbum.albumName,
-                                subtitle = "${activeAlbum.artistName} • ${activeAlbum.songCount} canciones",
-                                songs = activeAlbum.songs,
-                                favoriteIds = uiState.favoriteSongIds,
-                                currentSong = uiState.currentSong,
-                                isPlaying = uiState.isPlaying,
-                                onBack = { selectedAlbumName = null },
-                                onPlayAll = {
-                                    if (activeAlbum.songs.isNotEmpty()) {
-                                        onSongClick(activeAlbum.songs.first(), activeAlbum.songs)
-                                    }
-                                },
-                                onSongClick = { song -> onSongClick(song, activeAlbum.songs) },
-                                onToggleFavorite = onToggleFavorite,
-                                onOpenSongMenu = { song ->
-                                    songTargetPlaylistContextId = null
-                                    songTargetForBottomSheet = song
-                                }
-                            )
-                        } else {
-                            AlbumsListContent(
-                                albums = uiState.albums,
-                                onAlbumClick = { album -> selectedAlbumName = album.albumName },
-                                onPlayAlbum = { album ->
-                                    if (album.songs.isNotEmpty()) {
-                                        onSongClick(album.songs.first(), album.songs)
-                                    }
-                                }
-                            )
-                        }
-                    }
-
-                    LibraryTab.PLAYLISTS -> {
-                        val smartType = SmartPlaylistType.entries.find { it.id == selectedSmartPlaylistId }
-                        val activePlaylist = uiState.playlists.find { it.id == selectedPlaylistId }
-
-                        when {
-                            smartType != null -> {
-                                BackHandler { selectedSmartPlaylistId = null }
-                                val smartSongs = when (smartType) {
-                                    SmartPlaylistType.FAVORITES -> uiState.favoriteSongs
-                                    SmartPlaylistType.MOST_PLAYED -> uiState.mostPlayedSongs
-                                    SmartPlaylistType.RECENTLY_PLAYED -> uiState.recentlyPlayedSongs
-                                    SmartPlaylistType.WITH_LYRICS -> uiState.songsWithLyrics
-                                }
-                                GroupSongsDetailView(
-                                    title = smartType.title,
-                                    subtitle = "${smartSongs.size} canciones • ${smartType.subtitle}",
-                                    songs = smartSongs,
-                                    favoriteIds = uiState.favoriteSongIds,
-                                    currentSong = uiState.currentSong,
-                                    isPlaying = uiState.isPlaying,
-                                    onBack = { selectedSmartPlaylistId = null },
-                                    onPlayAll = {
-                                        if (smartSongs.isNotEmpty()) {
-                                            onSongClick(smartSongs.first(), smartSongs)
+                                else -> {
+                                    SongsListContent(
+                                        songs = uiState.filteredSongs,
+                                        favoriteIds = uiState.favoriteSongIds,
+                                        currentSong = uiState.currentSong,
+                                        isPlaying = uiState.isPlaying,
+                                        bottomContentPadding = bottomContentPadding,
+                                        onSongClick = { song -> onSongClick(song, uiState.filteredSongs) },
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenSongMenu = { song ->
+                                            songTargetPlaylistContextId = null
+                                            songTargetForBottomSheet = song
                                         }
-                                    },
-                                    onSongClick = { song -> onSongClick(song, smartSongs) },
-                                    onToggleFavorite = onToggleFavorite,
-                                    onOpenSongMenu = { song ->
-                                        songTargetPlaylistContextId = null
-                                        songTargetForBottomSheet = song
-                                    }
-                                )
+                                    )
+                                }
                             }
+                        }
 
-                            activePlaylist != null -> {
-                                BackHandler { selectedPlaylistId = null }
-                                GroupSongsDetailView(
-                                    title = activePlaylist.name,
-                                    subtitle = "${activePlaylist.songs.size} canciones en la playlist",
-                                    songs = activePlaylist.songs,
-                                    favoriteIds = uiState.favoriteSongIds,
-                                    currentSong = uiState.currentSong,
-                                    isPlaying = uiState.isPlaying,
-                                    onBack = { selectedPlaylistId = null },
-                                    onPlayAll = {
-                                        if (activePlaylist.songs.isNotEmpty()) {
-                                            onSongClick(activePlaylist.songs.first(), activePlaylist.songs)
-                                        }
-                                    },
-                                    onSongClick = { song -> onSongClick(song, activePlaylist.songs) },
-                                    onToggleFavorite = onToggleFavorite,
-                                    onOpenSongMenu = { song ->
-                                        songTargetPlaylistContextId = activePlaylist.id
-                                        songTargetForBottomSheet = song
+                        LibraryTab.FOLDERS -> {
+                            when {
+                                uiState.allSongs.isEmpty() -> {
+                                    EmptyLibraryState(
+                                        isSearching = false,
+                                        onRefresh = onRefresh
+                                    )
+                                }
+
+                                activeFolder != null -> {
+                                    BackHandler(enabled = activeTab == LibraryTab.FOLDERS) {
+                                        selectedFolderPath = null
                                     }
-                                )
-                            }
+                                    GroupSongsDetailView(
+                                        title = activeFolder.folderName,
+                                        subtitle = "${activeFolder.songCount} canciones • ${activeFolder.folderPath}",
+                                        songs = activeFolder.songs,
+                                        favoriteIds = uiState.favoriteSongIds,
+                                        currentSong = uiState.currentSong,
+                                        isPlaying = uiState.isPlaying,
+                                        onBack = { selectedFolderPath = null },
+                                        onPlayAll = {
+                                            if (activeFolder.songs.isNotEmpty()) {
+                                                onSongClick(activeFolder.songs.first(), activeFolder.songs)
+                                            }
+                                        },
+                                        bottomContentPadding = bottomContentPadding,
+                                        onSongClick = { song -> onSongClick(song, activeFolder.songs) },
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenSongMenu = { song ->
+                                            songTargetPlaylistContextId = null
+                                            songTargetForBottomSheet = song
+                                        }
+                                    )
+                                }
 
-                            else -> {
-                                PlaylistsTabContent(
-                                    favoriteSongs = uiState.favoriteSongs,
-                                    mostPlayedSongs = uiState.mostPlayedSongs,
-                                    recentlyPlayedSongs = uiState.recentlyPlayedSongs,
-                                    songsWithLyrics = uiState.songsWithLyrics,
-                                    playlists = uiState.playlists,
-                                    onSmartPlaylistClick = { type -> selectedSmartPlaylistId = type.id },
-                                    onPlaySmartPlaylist = { songs ->
-                                        if (songs.isNotEmpty()) {
-                                            onSongClick(songs.first(), songs)
+                                else -> {
+                                    FoldersListContent(
+                                        folders = uiState.folders,
+                                        bottomContentPadding = bottomContentPadding,
+                                        onFolderClick = { folder -> selectedFolderPath = folder.folderPath },
+                                        onPlayFolder = { folder ->
+                                            if (folder.songs.isNotEmpty()) {
+                                                onSongClick(folder.songs.first(), folder.songs)
+                                            }
                                         }
-                                    },
-                                    onCreatePlaylistClick = { showCreatePlaylistDialog = true },
-                                    onPlaylistClick = { playlist -> selectedPlaylistId = playlist.id },
-                                    onPlayPlaylist = { playlist ->
-                                        if (playlist.songs.isNotEmpty()) {
-                                            onSongClick(playlist.songs.first(), playlist.songs)
+                                    )
+                                }
+                            }
+                        }
+
+                        LibraryTab.ARTISTS -> {
+                            when {
+                                uiState.allSongs.isEmpty() -> {
+                                    EmptyLibraryState(
+                                        isSearching = false,
+                                        onRefresh = onRefresh
+                                    )
+                                }
+
+                                activeArtist != null -> {
+                                    BackHandler(enabled = activeTab == LibraryTab.ARTISTS) {
+                                        selectedArtistName = null
+                                    }
+                                    GroupSongsDetailView(
+                                        title = activeArtist.artistName,
+                                        subtitle = "${activeArtist.songCount} canciones",
+                                        songs = activeArtist.songs,
+                                        favoriteIds = uiState.favoriteSongIds,
+                                        currentSong = uiState.currentSong,
+                                        isPlaying = uiState.isPlaying,
+                                        onBack = { selectedArtistName = null },
+                                        onPlayAll = {
+                                            if (activeArtist.songs.isNotEmpty()) {
+                                                onSongClick(activeArtist.songs.first(), activeArtist.songs)
+                                            }
+                                        },
+                                        bottomContentPadding = bottomContentPadding,
+                                        onSongClick = { song -> onSongClick(song, activeArtist.songs) },
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenSongMenu = { song ->
+                                            songTargetPlaylistContextId = null
+                                            songTargetForBottomSheet = song
                                         }
-                                    },
-                                    onDeletePlaylist = onDeletePlaylist
-                                )
+                                    )
+                                }
+
+                                else -> {
+                                    ArtistsListContent(
+                                        artists = uiState.artists,
+                                        bottomContentPadding = bottomContentPadding,
+                                        onArtistClick = { artist -> selectedArtistName = artist.artistName },
+                                        onPlayArtist = { artist ->
+                                            if (artist.songs.isNotEmpty()) {
+                                                onSongClick(artist.songs.first(), artist.songs)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        LibraryTab.ALBUMS -> {
+                            when {
+                                uiState.allSongs.isEmpty() -> {
+                                    EmptyLibraryState(
+                                        isSearching = false,
+                                        onRefresh = onRefresh
+                                    )
+                                }
+
+                                activeAlbum != null -> {
+                                    BackHandler(enabled = activeTab == LibraryTab.ALBUMS) {
+                                        selectedAlbumName = null
+                                    }
+                                    GroupSongsDetailView(
+                                        title = activeAlbum.albumName,
+                                        subtitle = "${activeAlbum.artistName} • ${activeAlbum.songCount} canciones",
+                                        songs = activeAlbum.songs,
+                                        favoriteIds = uiState.favoriteSongIds,
+                                        currentSong = uiState.currentSong,
+                                        isPlaying = uiState.isPlaying,
+                                        onBack = { selectedAlbumName = null },
+                                        onPlayAll = {
+                                            if (activeAlbum.songs.isNotEmpty()) {
+                                                onSongClick(activeAlbum.songs.first(), activeAlbum.songs)
+                                            }
+                                        },
+                                        bottomContentPadding = bottomContentPadding,
+                                        onSongClick = { song -> onSongClick(song, activeAlbum.songs) },
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenSongMenu = { song ->
+                                            songTargetPlaylistContextId = null
+                                            songTargetForBottomSheet = song
+                                        }
+                                    )
+                                }
+
+                                else -> {
+                                    AlbumsListContent(
+                                        albums = uiState.albums,
+                                        bottomContentPadding = bottomContentPadding,
+                                        onAlbumClick = { album -> selectedAlbumName = album.albumName },
+                                        onPlayAlbum = { album ->
+                                            if (album.songs.isNotEmpty()) {
+                                                onSongClick(album.songs.first(), album.songs)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        LibraryTab.PLAYLISTS -> {
+                            when {
+                                activeSmartPlaylist != null -> {
+                                    BackHandler(enabled = activeTab == LibraryTab.PLAYLISTS) {
+                                        selectedSmartPlaylistId = null
+                                    }
+                                    val smartSongs = when (activeSmartPlaylist) {
+                                        SmartPlaylistType.FAVORITES -> uiState.favoriteSongs
+                                        SmartPlaylistType.MOST_PLAYED -> uiState.mostPlayedSongs
+                                        SmartPlaylistType.RECENTLY_PLAYED -> uiState.recentlyPlayedSongs
+                                        SmartPlaylistType.WITH_LYRICS -> uiState.songsWithLyrics
+                                    }
+                                    GroupSongsDetailView(
+                                        title = activeSmartPlaylist.title,
+                                        subtitle = "${smartSongs.size} canciones • ${activeSmartPlaylist.subtitle}",
+                                        songs = smartSongs,
+                                        favoriteIds = uiState.favoriteSongIds,
+                                        currentSong = uiState.currentSong,
+                                        isPlaying = uiState.isPlaying,
+                                        onBack = { selectedSmartPlaylistId = null },
+                                        onPlayAll = {
+                                            if (smartSongs.isNotEmpty()) {
+                                                onSongClick(smartSongs.first(), smartSongs)
+                                            }
+                                        },
+                                        bottomContentPadding = bottomContentPadding,
+                                        onSongClick = { song -> onSongClick(song, smartSongs) },
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenSongMenu = { song ->
+                                            songTargetPlaylistContextId = null
+                                            songTargetForBottomSheet = song
+                                        }
+                                    )
+                                }
+
+                                activePlaylist != null -> {
+                                    BackHandler(enabled = activeTab == LibraryTab.PLAYLISTS) {
+                                        selectedPlaylistId = null
+                                    }
+                                    GroupSongsDetailView(
+                                        title = activePlaylist.name,
+                                        subtitle = "${activePlaylist.songs.size} canciones en la playlist",
+                                        songs = activePlaylist.songs,
+                                        favoriteIds = uiState.favoriteSongIds,
+                                        currentSong = uiState.currentSong,
+                                        isPlaying = uiState.isPlaying,
+                                        onBack = { selectedPlaylistId = null },
+                                        onPlayAll = {
+                                            if (activePlaylist.songs.isNotEmpty()) {
+                                                onSongClick(activePlaylist.songs.first(), activePlaylist.songs)
+                                            }
+                                        },
+                                        bottomContentPadding = bottomContentPadding,
+                                        onSongClick = { song -> onSongClick(song, activePlaylist.songs) },
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenSongMenu = { song ->
+                                            songTargetPlaylistContextId = activePlaylist.id
+                                            songTargetForBottomSheet = song
+                                        }
+                                    )
+                                }
+
+                                else -> {
+                                    PlaylistsTabContent(
+                                        favoriteSongs = uiState.favoriteSongs,
+                                        mostPlayedSongs = uiState.mostPlayedSongs,
+                                        recentlyPlayedSongs = uiState.recentlyPlayedSongs,
+                                        songsWithLyrics = uiState.songsWithLyrics,
+                                        playlists = uiState.playlists,
+                                        bottomContentPadding = bottomContentPadding,
+                                        onSmartPlaylistClick = { type -> selectedSmartPlaylistId = type.id },
+                                        onPlaySmartPlaylist = { songs ->
+                                            if (songs.isNotEmpty()) {
+                                                onSongClick(songs.first(), songs)
+                                            }
+                                        },
+                                        onCreatePlaylistClick = { showCreatePlaylistDialog = true },
+                                        onPlaylistClick = { playlist -> selectedPlaylistId = playlist.id },
+                                        onPlayPlaylist = { playlist ->
+                                            if (playlist.songs.isNotEmpty()) {
+                                                onSongClick(playlist.songs.first(), playlist.songs)
+                                            }
+                                        },
+                                        onDeletePlaylist = onDeletePlaylist
+                                    )
+                                }
                             }
                         }
                     }
@@ -646,7 +770,7 @@ fun LibraryScreen(
         )
     }
 
-    // Menú contextual ⋮ estilo BottomSheetFragment (o.vx7) de Lark Player
+    // Menú contextual de canción (pulsación larga 1s) estilo BottomSheetFragment (o.vx7) de Lark Player
     songTargetForBottomSheet?.let { song ->
         val isFav = uiState.favoriteSongIds.contains(song.id)
         val playlistCtxId = songTargetPlaylistContextId
@@ -676,6 +800,10 @@ fun LibraryScreen(
             onShowSongInfo = {
                 songTargetForBottomSheet = null
                 songTargetForInfo = song
+            },
+            onEditSongMetadata = {
+                songTargetForBottomSheet = null
+                songTargetForEdit = song
             },
             onHideSong = {
                 onHideSong(song.id)
@@ -712,16 +840,45 @@ fun LibraryScreen(
     }
 
     songTargetForInfo?.let { infoSong ->
-        val stats = uiState.playbackStats[infoSong.id]
+        val latestSong = uiState.allSongs.find { it.id == infoSong.id } ?: infoSong
+        val stats = uiState.playbackStats[latestSong.id]
         SongInfoDialog(
-            song = infoSong,
+            song = latestSong,
             playCount = stats?.playCount ?: 0,
+            onEditMetadata = {
+                songTargetForInfo = null
+                songTargetForEdit = latestSong
+            },
             onDismiss = { songTargetForInfo = null }
         )
     }
 
+    songTargetForEdit?.let { targetEditSong ->
+        val latestSong = uiState.allSongs.find { it.id == targetEditSong.id } ?: targetEditSong
+        val originalSong = uiState.rawSongs.find { it.id == targetEditSong.id } ?: latestSong
+        val hasOverride = uiState.metadataOverrides.containsKey(latestSong.id)
+        MediaInfoEditDialog(
+            song = latestSong,
+            originalSong = originalSong,
+            hasCustomOverride = hasOverride,
+            onSave = { title, artist, album ->
+                onSaveSongMetadata(latestSong.id, title, artist, album)
+                Toast.makeText(context, "Etiquetas actualizadas", Toast.LENGTH_SHORT).show()
+                songTargetForEdit = null
+            },
+            onResetOriginal = {
+                onResetSongMetadata(latestSong.id)
+                Toast.makeText(context, "Etiquetas originales restauradas", Toast.LENGTH_SHORT).show()
+                songTargetForEdit = null
+            },
+            onDismiss = { songTargetForEdit = null }
+        )
+    }
+
     if (showSettingsDialog) {
-        HiddenSongsSettingsDialog(
+        SettingsDialog(
+            currentVisualizerStyle = uiState.visualizerStyle,
+            onSelectVisualizerStyle = onSetVisualizerStyle,
             hiddenSongs = uiState.hiddenSongs,
             totalSongsCount = uiState.allSongs.size,
             onUnhideSong = onUnhideSong,
@@ -924,7 +1081,7 @@ private fun SortBottomSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SongActionsBottomSheet(
+internal fun SongActionsBottomSheet(
     song: Song,
     isFavorite: Boolean,
     playCount: Int,
@@ -934,6 +1091,7 @@ private fun SongActionsBottomSheet(
     onAddToPlaylist: () -> Unit,
     onShareSong: () -> Unit,
     onShowSongInfo: () -> Unit,
+    onEditSongMetadata: () -> Unit,
     onHideSong: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null
 ) {
@@ -985,6 +1143,13 @@ private fun SongActionsBottomSheet(
                         tint = if (isFavorite) MaterialTheme.colorScheme.error else LarkTextSecondary
                     )
                 }
+                IconButton(onClick = onEditSongMetadata) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Editar etiquetas",
+                        tint = LarkBlueAccent
+                    )
+                }
                 IconButton(onClick = onShowSongInfo) {
                     Icon(
                         imageVector = Icons.Default.Info,
@@ -1009,6 +1174,12 @@ private fun SongActionsBottomSheet(
                 icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                 label = "Añadir a lista de reproducción",
                 onClick = onAddToPlaylist
+            )
+
+            BottomSheetActionRow(
+                icon = Icons.Default.Edit,
+                label = "Editar etiquetas (Título, Artista, Álbum)",
+                onClick = onEditSongMetadata
             )
 
             BottomSheetActionRow(
@@ -1071,59 +1242,104 @@ private fun BottomSheetActionRow(
 }
 
 @Composable
+private fun SlidingLibraryTabBar(
+    tabs: List<LibraryTab>,
+    activeTab: LibraryTab,
+    pagerState: PagerState,
+    onTabSelected: (Int, LibraryTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val horizontalPaddingPx = with(density) { 16.dp.toPx() }
+    val tabBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+
+    val rawProgress = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+        .coerceIn(0f, tabs.lastIndex.toFloat().coerceAtLeast(0f))
+
+    // Auto-scroll suave para mantener visible y centrada la pestaña activa
+    LaunchedEffect(pagerState.currentPage, activeTab, viewportWidthPx) {
+        val targetIndex = tabs.indexOf(activeTab).takeIf { it >= 0 } ?: pagerState.currentPage
+        val bounds = tabBounds[targetIndex] ?: return@LaunchedEffect
+        if (viewportWidthPx <= 0) return@LaunchedEffect
+        val tabCenterX = bounds.first + bounds.second / 2f + horizontalPaddingPx
+        val desiredScroll = (tabCenterX - viewportWidthPx / 2f)
+            .roundToInt()
+            .coerceIn(0, scrollState.maxValue)
+        scrollState.animateScrollTo(desiredScroll)
+    }
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { viewportWidthPx = it.width }
+            .horizontalScroll(scrollState)
+            .padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier.drawBehind {
+                val lowerIndex = floor(rawProgress).toInt().coerceIn(0, tabs.lastIndex)
+                val upperIndex = ceil(rawProgress).toInt().coerceIn(0, tabs.lastIndex)
+                val lowerBounds = tabBounds[lowerIndex]
+                val upperBounds = tabBounds[upperIndex] ?: lowerBounds
+                if (lowerBounds != null && upperBounds != null) {
+                    val fraction = (rawProgress - lowerIndex).coerceIn(0f, 1f)
+                    val pillX = lerp(lowerBounds.first, upperBounds.first, fraction)
+                    val pillWidth = lerp(lowerBounds.second, upperBounds.second, fraction)
+                    drawRoundRect(
+                        color = LarkBlueAccent,
+                        topLeft = Offset(pillX, 0f),
+                        size = Size(pillWidth, size.height),
+                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                    )
+                }
+            },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                val proximity = (1f - abs(rawProgress - index)).coerceIn(0f, 1f)
+                val textColor = lerpColor(LarkTextSecondary, Color.White, proximity)
+                val fontWeight = if (proximity >= 0.5f) FontWeight.Bold else FontWeight.Medium
+
+                Box(
+                    modifier = Modifier
+                        .onGloballyPositioned { coords ->
+                            tabBounds[index] = coords.positionInParent().x to coords.size.width.toFloat()
+                        }
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onTabSelected(index, tab) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = fontWeight,
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SongsListContent(
     songs: List<Song>,
     favoriteIds: Set<Long>,
     currentSong: Song?,
     isPlaying: Boolean,
+    bottomContentPadding: Dp = 0.dp,
     onSongClick: (Song) -> Unit,
-    onPlayAll: () -> Unit,
     onToggleFavorite: (Long) -> Unit,
     onOpenSongMenu: (Song) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(top = 4.dp, bottom = bottomContentPadding + 24.dp)
     ) {
-        // Fila de acción rápida estilo Lark Player ("Reproducir todo")
-        item(key = "play_all_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onPlayAll)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(LarkBlueAccent),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = null,
-                        tint = Color(0xFF06131C),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Reproducir todo",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "(${songs.size})",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LarkTextSecondary
-                )
-            }
-        }
-
         items(
             items = songs,
             key = { it.id }
@@ -1137,7 +1353,7 @@ private fun SongsListContent(
                 isPlaying = isPlaying && isCurrentSong,
                 onClick = { onSongClick(song) },
                 onToggleFavorite = { onToggleFavorite(song.id) },
-                onOpenMoreMenu = { onOpenSongMenu(song) }
+                onLongPress = { onOpenSongMenu(song) }
             )
         }
     }
@@ -1146,12 +1362,13 @@ private fun SongsListContent(
 @Composable
 private fun FoldersListContent(
     folders: List<FolderGroup>,
+    bottomContentPadding: Dp = 0.dp,
     onFolderClick: (FolderGroup) -> Unit,
     onPlayFolder: (FolderGroup) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp)
     ) {
         items(
             items = folders,
@@ -1216,12 +1433,13 @@ private fun FoldersListContent(
 @Composable
 private fun ArtistsListContent(
     artists: List<ArtistGroup>,
+    bottomContentPadding: Dp = 0.dp,
     onArtistClick: (ArtistGroup) -> Unit,
     onPlayArtist: (ArtistGroup) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp)
     ) {
         items(
             items = artists,
@@ -1292,12 +1510,13 @@ private fun ArtistsListContent(
 @Composable
 private fun AlbumsListContent(
     albums: List<AlbumGroup>,
+    bottomContentPadding: Dp = 0.dp,
     onAlbumClick: (AlbumGroup) -> Unit,
     onPlayAlbum: (AlbumGroup) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp)
     ) {
         items(
             items = albums,
@@ -1355,6 +1574,7 @@ private fun PlaylistsTabContent(
     recentlyPlayedSongs: List<Song>,
     songsWithLyrics: List<Song>,
     playlists: List<Playlist>,
+    bottomContentPadding: Dp = 0.dp,
     onSmartPlaylistClick: (SmartPlaylistType) -> Unit,
     onPlaySmartPlaylist: (List<Song>) -> Unit,
     onCreatePlaylistClick: () -> Unit,
@@ -1364,7 +1584,7 @@ private fun PlaylistsTabContent(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp)
     ) {
         item(key = "smart_playlists_section_header") {
             Text(
@@ -1636,6 +1856,7 @@ private fun GroupSongsDetailView(
     isPlaying: Boolean,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
+    bottomContentPadding: Dp = 0.dp,
     onSongClick: (Song) -> Unit,
     onToggleFavorite: (Long) -> Unit,
     onOpenSongMenu: (Song) -> Unit
@@ -1712,7 +1933,7 @@ private fun GroupSongsDetailView(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp)
+                contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp)
             ) {
                 items(
                     items = songs,
@@ -1727,12 +1948,19 @@ private fun GroupSongsDetailView(
                         isPlaying = isPlaying && isCurrentSong,
                         onClick = { onSongClick(song) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
-                        onOpenMoreMenu = { onOpenSongMenu(song) }
+                        onLongPress = { onOpenSongMenu(song) }
                     )
                 }
             }
         }
     }
+}
+
+private const val SONG_ROW_LONG_PRESS_DURATION_MS = 1000L
+
+private enum class SongRowGestureResult {
+    SHORT_TAP,
+    CANCELLED
 }
 
 @Composable
@@ -1743,17 +1971,141 @@ fun SongRowItem(
     isPlaying: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onOpenAddToPlaylist: () -> Unit = {},
-    onShowSongInfo: () -> Unit = {},
-    onRemoveFromPlaylist: (() -> Unit)? = null,
-    onOpenMoreMenu: (() -> Unit)? = null,
+    onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hapticFeedback = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+    var activePress by remember { mutableStateOf<PressInteraction.Press?>(null) }
+
+    DisposableEffect(interactionSource) {
+        onDispose {
+            activePress?.let { press ->
+                coroutineScope.launch {
+                    interactionSource.emit(PressInteraction.Cancel(press))
+                }
+                activePress = null
+            }
+        }
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            .indication(interactionSource, LocalIndication.current)
+            .semantics {
+                onClick("Reproducir canción") {
+                    currentOnClick()
+                    true
+                }
+                onLongClick("Opciones de canción") {
+                    currentOnLongPress()
+                    true
+                }
+            }
+            .pointerInput(interactionSource) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    down.consume()
+
+                    val touchSlop = viewConfiguration.touchSlop
+                    val press = PressInteraction.Press(down.position)
+                    activePress = press
+                    coroutineScope.launch {
+                        interactionSource.emit(press)
+                    }
+
+                    var pressSettled = false
+                    try {
+                        val gestureResult = withTimeoutOrNull(SONG_ROW_LONG_PRESS_DURATION_MS) {
+                            var result = SongRowGestureResult.CANCELLED
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+
+                                if (event.changes.count { it.pressed } > 1) {
+                                    result = SongRowGestureResult.CANCELLED
+                                    break
+                                }
+
+                                val pointerChange = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+
+                                if (pointerChange == null) {
+                                    result = SongRowGestureResult.CANCELLED
+                                    break
+                                }
+
+                                if (!pointerChange.pressed) {
+                                    if (pointerChange.isConsumed) {
+                                        result = SongRowGestureResult.CANCELLED
+                                    } else {
+                                        pointerChange.consume()
+                                        result = SongRowGestureResult.SHORT_TAP
+                                    }
+                                    break
+                                }
+
+                                val distance = (pointerChange.position - down.position).getDistance()
+                                if (pointerChange.isConsumed || distance > touchSlop) {
+                                    result = SongRowGestureResult.CANCELLED
+                                    break
+                                }
+                            }
+                            result
+                        }
+
+                        when (gestureResult) {
+                            SongRowGestureResult.SHORT_TAP -> {
+                                pressSettled = true
+                                activePress = null
+                                coroutineScope.launch {
+                                    interactionSource.emit(PressInteraction.Release(press))
+                                }
+                                currentOnClick()
+                            }
+
+                            SongRowGestureResult.CANCELLED -> {
+                                pressSettled = true
+                                activePress = null
+                                coroutineScope.launch {
+                                    interactionSource.emit(PressInteraction.Cancel(press))
+                                }
+                            }
+
+                            null -> {
+                                // Se cumplió 1 segundo exacto (1000 ms) sin mover ni soltar
+                                pressSettled = true
+                                activePress = null
+                                coroutineScope.launch {
+                                    interactionSource.emit(PressInteraction.Release(press))
+                                }
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                currentOnLongPress()
+
+                                // Consumir eventos restantes hasta levantar el dedo para no disparar onClick
+                                while (true) {
+                                    val remaining = awaitPointerEvent(PointerEventPass.Main)
+                                    remaining.changes.forEach { it.consume() }
+                                    if (remaining.changes.none { it.pressed }) {
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        if (!pressSettled) {
+                            activePress = null
+                            coroutineScope.launch {
+                                interactionSource.emit(PressInteraction.Cancel(press))
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SongArtwork(
@@ -1809,28 +2161,14 @@ fun SongRowItem(
             }
         }
 
+        Spacer(modifier = Modifier.width(4.dp))
+
         IconButton(onClick = onToggleFavorite) {
             Icon(
                 imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                 contentDescription = if (isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
                 tint = if (isFavorite) MaterialTheme.colorScheme.error else LarkTextSecondary,
                 modifier = Modifier.size(20.dp)
-            )
-        }
-
-        IconButton(
-            onClick = {
-                if (onOpenMoreMenu != null) {
-                    onOpenMoreMenu()
-                } else {
-                    onShowSongInfo()
-                }
-            }
-        ) {
-            Icon(
-                imageVector = Icons.Default.MoreVert,
-                contentDescription = "Más opciones",
-                tint = LarkTextSecondary
             )
         }
     }
@@ -1932,21 +2270,36 @@ private fun EqualizerBarsOverlay(
 }
 
 @Composable
-private fun SongInfoDialog(
+internal fun SongInfoDialog(
     song: Song,
     playCount: Int = 0,
+    onEditMetadata: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = LarkSurfaceElevated,
         title = {
-            Text(
-                text = "Información de la canción",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Información de la canción",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onEditMetadata) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Editar etiquetas",
+                        tint = LarkBlueAccent
+                    )
+                }
+            }
         },
         text = {
             Column(
@@ -1971,6 +2324,23 @@ private fun SongInfoDialog(
             }
         },
         confirmButton = {
+            Button(
+                onClick = onEditMetadata,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LarkBlueAccent,
+                    contentColor = Color(0xFF06131C)
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Editar etiquetas", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cerrar", color = LarkBlueAccent)
             }
@@ -1979,7 +2349,144 @@ private fun SongInfoDialog(
 }
 
 @Composable
-private fun HiddenSongsSettingsDialog(
+internal fun MediaInfoEditDialog(
+    song: Song,
+    originalSong: Song,
+    hasCustomOverride: Boolean,
+    onSave: (String, String, String) -> Unit,
+    onResetOriginal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var titleText by rememberSaveable(song.id) { mutableStateOf(song.title) }
+    var artistText by rememberSaveable(song.id) { mutableStateOf(song.artist) }
+    var albumText by rememberSaveable(song.id) { mutableStateOf(song.album) }
+
+    val canSave = titleText.isNotBlank() && artistText.isNotBlank() && albumText.isNotBlank()
+    val differsFromOriginal = hasCustomOverride ||
+        titleText.trim() != originalSong.title ||
+        artistText.trim() != originalSong.artist ||
+        albumText.trim() != originalSong.album
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LarkSurfaceElevated,
+        title = {
+            Text(
+                text = "Editar información de canción",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Cabecera con carátula y ruta (inspirado en MediaInfoEditFragment: R.id.cover + R.id.tv_file_path)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LarkSurfaceDark)
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SongArtwork(
+                        albumArtUri = song.albumArtUri,
+                        modifier = Modifier.size(52.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ruta del archivo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LarkBlueAccent
+                        )
+                        Text(
+                            text = song.filePath.ifEmpty { song.contentUri },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LarkTextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = titleText,
+                    onValueChange = { titleText = it },
+                    label = { Text("Título de la canción") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = artistText,
+                    onValueChange = { artistText = it },
+                    label = { Text("Artista") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = albumText,
+                    onValueChange = { albumText = it },
+                    label = { Text("Álbum") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (differsFromOriginal) {
+                    TextButton(
+                        onClick = {
+                            titleText = originalSong.title
+                            artistText = originalSong.artist
+                            albumText = originalSong.album
+                            if (hasCustomOverride) {
+                                onResetOriginal()
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Restore,
+                            contentDescription = null,
+                            tint = LarkBlueAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Restaurar originales", color = LarkBlueAccent)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(titleText.trim(), artistText.trim(), albumText.trim())
+                },
+                enabled = canSave,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LarkBlueAccent,
+                    contentColor = Color(0xFF06131C)
+                )
+            ) {
+                Text("Guardar cambios", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = LarkTextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun SettingsDialog(
+    currentVisualizerStyle: VisualizerStyle,
+    onSelectVisualizerStyle: (VisualizerStyle) -> Unit,
     hiddenSongs: List<Song>,
     totalSongsCount: Int,
     onUnhideSong: (Long) -> Unit,
@@ -1990,33 +2497,126 @@ private fun HiddenSongsSettingsDialog(
         onDismissRequest = onDismiss,
         containerColor = LarkSurfaceElevated,
         title = {
-            Text(
-                text = "Ajustes de biblioteca",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = null,
+                    tint = LarkBlueAccent
+                )
+                Text(
+                    text = "Configuración",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
         },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Sección 1: Efecto Visualizador del Reproductor
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = LarkBlueAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Efecto Visualizador del Reproductor",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    VisualizerStyle.entries.forEach { style ->
+                        val isSelected = currentVisualizerStyle == style
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) LarkBlueAccent.copy(alpha = 0.16f)
+                                    else LarkSurfaceDark
+                                )
+                                .border(
+                                    width = if (isSelected) 1.dp else 0.dp,
+                                    color = if (isSelected) LarkBlueAccent else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelectVisualizerStyle(style) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = style.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) LarkBlueAccent else Color.White
+                                )
+                                Text(
+                                    text = style.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LarkTextSecondary
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Seleccionado",
+                                    tint = LarkBlueAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                // Sección 2: Canciones Ocultas
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VisibilityOff,
+                        contentDescription = null,
+                        tint = LarkBlueAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Canciones Ocultas (${hiddenSongs.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
                 Text(
                     text = "Total escaneado en dispositivo: $totalSongsCount pistas",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.labelMedium,
                     color = LarkTextSecondary
-                )
-                Text(
-                    text = "Canciones ocultas: ${hiddenSongs.size}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
                 )
 
                 if (hiddenSongs.isEmpty()) {
                     Text(
-                        text = "No tienes canciones ocultas actualmente. Puedes ocultar cualquier pista desde su menú de tres puntos (⋮).",
+                        text = "No tienes canciones ocultas actualmente. Puedes ocultar cualquier pista manteniendo presionada su fila durante 1 segundo.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LarkTextSecondary
                     )
@@ -2024,7 +2624,7 @@ private fun HiddenSongsSettingsDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(200.dp),
+                            .height(140.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(
@@ -2036,7 +2636,7 @@ private fun HiddenSongsSettingsDialog(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(LarkSurfaceDark)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -2212,7 +2812,7 @@ private fun EmptyLibraryState(
 }
 
 @Composable
-private fun AddToPlaylistDialog(
+internal fun AddToPlaylistDialog(
     song: Song,
     playlists: List<Playlist>,
     onDismiss: () -> Unit,
