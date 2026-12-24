@@ -2,6 +2,7 @@ package com.example.melody.ui.viewmodel
 
 import android.Manifest
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -26,6 +27,7 @@ import com.example.melody.domain.model.LyricLine
 import com.example.melody.domain.model.Playlist
 import com.example.melody.domain.model.SleepTimerOption
 import com.example.melody.domain.model.Song
+import com.example.melody.domain.model.SongItemSize
 import com.example.melody.domain.model.SortOption
 import com.example.melody.domain.model.VisualizerStyle
 import com.example.melody.playback.AudioEffectsManager
@@ -76,6 +78,7 @@ data class PlayerUiState(
     val sleepTimerRemainingMs: Long = 0L,
     val equalizerState: EqualizerUiState = EqualizerUiState(),
     val visualizerStyle: VisualizerStyle = VisualizerStyle.CIRCULAR_SPECTRUM,
+    val songItemSize: SongItemSize = SongItemSize.LARGE,
     val currentPosition: Long = 0L,
     val duration: Long = 0L
 )
@@ -91,9 +94,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         songMetadataOverrideDao = database.songMetadataOverrideDao()
     )
     private val controllerManager = PlayerControllerManager(application)
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _uiState = MutableStateFlow(PlayerUiState(hasPermission = checkAudioPermission()))
+    private val _uiState = MutableStateFlow(
+        PlayerUiState(
+            hasPermission = checkAudioPermission(),
+            songItemSize = loadSavedSongItemSize()
+        )
+    )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    private fun loadSavedSongItemSize(): SongItemSize {
+        val savedName = prefs.getString(KEY_SONG_ITEM_SIZE, null)
+        return SongItemSize.entries.firstOrNull { it.name == savedName } ?: SongItemSize.LARGE
+    }
 
     private var positionTrackerJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -619,6 +633,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         controllerManager.cyclePlaybackMode()
     }
 
+    fun setPlaybackModeRepeatOne() {
+        controllerManager.setPlaybackModeRepeatOne()
+    }
+
+    fun setPlaybackModeRepeatAll() {
+        controllerManager.setPlaybackModeRepeatAll()
+    }
+
+    fun setPlaybackModeShuffle() {
+        controllerManager.setPlaybackModeShuffle()
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         controllerManager.setPlaybackSpeed(clamped)
@@ -627,6 +653,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setVisualizerStyle(style: VisualizerStyle) {
         _uiState.update { it.copy(visualizerStyle = style) }
+    }
+
+    fun setSongItemSize(size: SongItemSize) {
+        prefs.edit().putString(KEY_SONG_ITEM_SIZE, size.name).apply()
+        _uiState.update { it.copy(songItemSize = size) }
     }
 
     fun setSleepTimer(option: SleepTimerOption) {
@@ -861,5 +892,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         sleepTimerJob?.cancel()
         controllerManager.release()
         super.onCleared()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "melody_prefs"
+        private const val KEY_SONG_ITEM_SIZE = "song_item_size"
     }
 }

@@ -8,6 +8,20 @@ enum class LibraryTab(val label: String) {
     ALBUMS("Álbumes")
 }
 
+enum class SongItemSize(
+    val label: String,
+    val description: String
+) {
+    LARGE(
+        label = "Grande (Lark)",
+        description = "Carátulas y texto más grandes"
+    ),
+    COMPACT(
+        label = "Compacto",
+        description = "Más canciones visibles en pantalla"
+    )
+}
+
 data class FolderGroup(
     val folderName: String,
     val folderPath: String,

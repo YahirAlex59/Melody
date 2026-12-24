@@ -164,6 +164,7 @@ fun FavoritesScreen(
                         isFavorite = true,
                         isCurrentSong = isCurrentSong,
                         isPlaying = uiState.isPlaying && isCurrentSong,
+                        songItemSize = uiState.songItemSize,
                         onClick = { onSongClick(song, uiState.favoriteSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onLongPress = { songTargetForBottomSheet = song }

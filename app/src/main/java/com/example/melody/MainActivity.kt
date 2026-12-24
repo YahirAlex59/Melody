@@ -76,6 +76,7 @@ fun MelodyApp(
             onSaveSongMetadata = playerViewModel::saveSongMetadata,
             onResetSongMetadata = playerViewModel::resetSongMetadata,
             onSetVisualizerStyle = playerViewModel::setVisualizerStyle,
+            onSetSongItemSize = playerViewModel::setSongItemSize,
             bottomContentPadding = bottomContentPadding,
             modifier = Modifier
                 .fillMaxSize()
@@ -87,19 +88,26 @@ fun MelodyApp(
                 uiState = uiState,
                 onTogglePlayPause = playerViewModel::togglePlayPause,
                 onCyclePlaybackMode = playerViewModel::cyclePlaybackMode,
+                onSetPlaybackModeRepeatOne = playerViewModel::setPlaybackModeRepeatOne,
+                onSetPlaybackModeRepeatAll = playerViewModel::setPlaybackModeRepeatAll,
+                onSetPlaybackModeShuffle = playerViewModel::setPlaybackModeShuffle,
                 onSeekTo = playerViewModel::seekTo,
                 onSkipNext = playerViewModel::skipToNext,
                 onSkipPrevious = playerViewModel::skipToPrevious,
-                onToggleShuffle = playerViewModel::toggleShuffle,
-                onCycleRepeat = playerViewModel::cycleRepeatMode,
                 onToggleFavorite = playerViewModel::toggleFavorite,
                 onSelectQueueIndex = playerViewModel::playQueueItemAt,
                 onSetPlaybackSpeed = playerViewModel::setPlaybackSpeed,
                 onSetSleepTimer = playerViewModel::setSleepTimer,
+                onSetVisualizerStyle = playerViewModel::setVisualizerStyle,
                 onSetEqualizerEnabled = playerViewModel::setEqualizerEnabled,
                 onSelectEqualizerPreset = playerViewModel::selectEqualizerPreset,
                 onSetEqualizerBandLevel = playerViewModel::setEqualizerBandLevel,
-                onSetBassBoostStrength = playerViewModel::setBassBoostStrength
+                onSetBassBoostStrength = playerViewModel::setBassBoostStrength,
+                onAddSongToPlaylist = playerViewModel::addSongToPlaylist,
+                onCreatePlaylistAndAddSong = playerViewModel::createPlaylistAndAddSong,
+                onSaveSongMetadata = playerViewModel::saveSongMetadata,
+                onResetSongMetadata = playerViewModel::resetSongMetadata,
+                onHideSong = playerViewModel::hideSong
             )
         }
     }

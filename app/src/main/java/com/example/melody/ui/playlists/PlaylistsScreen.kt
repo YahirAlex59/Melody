@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.melody.domain.model.Playlist
 import com.example.melody.domain.model.Song
+import com.example.melody.domain.model.SongItemSize
 import com.example.melody.ui.library.AddToPlaylistDialog
 import com.example.melody.ui.library.MediaInfoEditDialog
 import com.example.melody.ui.library.SongActionsBottomSheet
@@ -104,6 +105,7 @@ fun PlaylistsScreen(
             favoriteIds = uiState.favoriteSongIds,
             currentSong = uiState.currentSong,
             isPlaying = uiState.isPlaying,
+            songItemSize = uiState.songItemSize,
             onBack = { selectedPlaylistId = null },
             onPlayAll = {
                 if (selectedPlaylist.songs.isNotEmpty()) {
@@ -427,6 +429,7 @@ private fun PlaylistDetailContent(
     favoriteIds: Set<Long>,
     currentSong: Song?,
     isPlaying: Boolean,
+    songItemSize: SongItemSize = SongItemSize.LARGE,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onSongClick: (Song) -> Unit,
@@ -544,6 +547,7 @@ private fun PlaylistDetailContent(
                         isFavorite = favoriteIds.contains(song.id),
                         isCurrentSong = isCurrentSong,
                         isPlaying = isPlaying && isCurrentSong,
+                        songItemSize = songItemSize,
                         onClick = { onSongClick(song) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onLongPress = { onOpenSongMenu(song) }

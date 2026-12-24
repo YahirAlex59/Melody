@@ -51,6 +51,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -83,6 +84,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -155,6 +157,7 @@ import com.example.melody.domain.model.LibraryTab
 import com.example.melody.domain.model.Playlist
 import com.example.melody.domain.model.SmartPlaylistType
 import com.example.melody.domain.model.Song
+import com.example.melody.domain.model.SongItemSize
 import com.example.melody.domain.model.SortOption
 import com.example.melody.domain.model.VisualizerStyle
 import com.example.melody.ui.theme.LarkBackgroundDark
@@ -190,6 +193,7 @@ fun LibraryScreen(
     onSaveSongMetadata: (Long, String, String, String) -> Unit = { _, _, _, _ -> },
     onResetSongMetadata: (Long) -> Unit = {},
     onSetVisualizerStyle: (VisualizerStyle) -> Unit = {},
+    onSetSongItemSize: (SongItemSize) -> Unit = {},
     bottomContentPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
@@ -488,6 +492,7 @@ fun LibraryScreen(
                                         favoriteIds = uiState.favoriteSongIds,
                                         currentSong = uiState.currentSong,
                                         isPlaying = uiState.isPlaying,
+                                        songItemSize = uiState.songItemSize,
                                         bottomContentPadding = bottomContentPadding,
                                         onSongClick = { song -> onSongClick(song, uiState.filteredSongs) },
                                         onToggleFavorite = onToggleFavorite,
@@ -520,6 +525,7 @@ fun LibraryScreen(
                                         favoriteIds = uiState.favoriteSongIds,
                                         currentSong = uiState.currentSong,
                                         isPlaying = uiState.isPlaying,
+                                        songItemSize = uiState.songItemSize,
                                         onBack = { selectedFolderPath = null },
                                         onPlayAll = {
                                             if (activeFolder.songs.isNotEmpty()) {
@@ -571,6 +577,7 @@ fun LibraryScreen(
                                         favoriteIds = uiState.favoriteSongIds,
                                         currentSong = uiState.currentSong,
                                         isPlaying = uiState.isPlaying,
+                                        songItemSize = uiState.songItemSize,
                                         onBack = { selectedArtistName = null },
                                         onPlayAll = {
                                             if (activeArtist.songs.isNotEmpty()) {
@@ -622,6 +629,7 @@ fun LibraryScreen(
                                         favoriteIds = uiState.favoriteSongIds,
                                         currentSong = uiState.currentSong,
                                         isPlaying = uiState.isPlaying,
+                                        songItemSize = uiState.songItemSize,
                                         onBack = { selectedAlbumName = null },
                                         onPlayAll = {
                                             if (activeAlbum.songs.isNotEmpty()) {
@@ -672,6 +680,7 @@ fun LibraryScreen(
                                         favoriteIds = uiState.favoriteSongIds,
                                         currentSong = uiState.currentSong,
                                         isPlaying = uiState.isPlaying,
+                                        songItemSize = uiState.songItemSize,
                                         onBack = { selectedSmartPlaylistId = null },
                                         onPlayAll = {
                                             if (smartSongs.isNotEmpty()) {
@@ -699,6 +708,7 @@ fun LibraryScreen(
                                         favoriteIds = uiState.favoriteSongIds,
                                         currentSong = uiState.currentSong,
                                         isPlaying = uiState.isPlaying,
+                                        songItemSize = uiState.songItemSize,
                                         onBack = { selectedPlaylistId = null },
                                         onPlayAll = {
                                             if (activePlaylist.songs.isNotEmpty()) {
@@ -877,6 +887,8 @@ fun LibraryScreen(
 
     if (showSettingsDialog) {
         SettingsDialog(
+            currentSongItemSize = uiState.songItemSize,
+            onSelectSongItemSize = onSetSongItemSize,
             currentVisualizerStyle = uiState.visualizerStyle,
             onSelectVisualizerStyle = onSetVisualizerStyle,
             hiddenSongs = uiState.hiddenSongs,
@@ -1331,6 +1343,7 @@ private fun SongsListContent(
     favoriteIds: Set<Long>,
     currentSong: Song?,
     isPlaying: Boolean,
+    songItemSize: SongItemSize = SongItemSize.LARGE,
     bottomContentPadding: Dp = 0.dp,
     onSongClick: (Song) -> Unit,
     onToggleFavorite: (Long) -> Unit,
@@ -1351,6 +1364,7 @@ private fun SongsListContent(
                 isFavorite = isFavorite,
                 isCurrentSong = isCurrentSong,
                 isPlaying = isPlaying && isCurrentSong,
+                songItemSize = songItemSize,
                 onClick = { onSongClick(song) },
                 onToggleFavorite = { onToggleFavorite(song.id) },
                 onLongPress = { onOpenSongMenu(song) }
@@ -1854,6 +1868,7 @@ private fun GroupSongsDetailView(
     favoriteIds: Set<Long>,
     currentSong: Song?,
     isPlaying: Boolean,
+    songItemSize: SongItemSize = SongItemSize.LARGE,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     bottomContentPadding: Dp = 0.dp,
@@ -1946,6 +1961,7 @@ private fun GroupSongsDetailView(
                         isFavorite = isFavorite,
                         isCurrentSong = isCurrentSong,
                         isPlaying = isPlaying && isCurrentSong,
+                        songItemSize = songItemSize,
                         onClick = { onSongClick(song) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onLongPress = { onOpenSongMenu(song) }
@@ -1972,8 +1988,31 @@ fun SongRowItem(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onLongPress: () -> Unit = {},
+    songItemSize: SongItemSize = SongItemSize.LARGE,
     modifier: Modifier = Modifier
 ) {
+    val isLarge = songItemSize == SongItemSize.LARGE
+    val rowVerticalPadding = if (isLarge) 10.dp else 8.dp
+    val artworkSize = if (isLarge) 60.dp else 48.dp
+    val artworkCornerRadius = if (isLarge) 12.dp else 8.dp
+    val artworkIconSize = if (isLarge) 28.dp else 24.dp
+    val eqBarSize = if (isLarge) 22.dp else 18.dp
+    val contentSpacing = if (isLarge) 14.dp else 12.dp
+    val titleStyle = if (isLarge) {
+        MaterialTheme.typography.bodyLarge.copy(fontSize = 16.5.sp)
+    } else {
+        MaterialTheme.typography.bodyLarge
+    }
+    val titleWeight = when {
+        isCurrentSong -> FontWeight.Bold
+        isLarge -> FontWeight.SemiBold
+        else -> FontWeight.Normal
+    }
+    val subtitleStyle = if (isLarge) {
+        MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
+    } else {
+        MaterialTheme.typography.bodySmall
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val hapticFeedback = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
@@ -2105,23 +2144,26 @@ fun SongRowItem(
                     }
                 }
             }
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 16.dp, end = 8.dp, top = rowVerticalPadding, bottom = rowVerticalPadding),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SongArtwork(
             albumArtUri = song.albumArtUri,
             showEqualizerOverlay = isCurrentSong,
             isPlaying = isPlaying,
-            modifier = Modifier.size(48.dp)
+            cornerRadius = artworkCornerRadius,
+            placeholderIconSize = artworkIconSize,
+            equalizerBarSize = eqBarSize,
+            modifier = Modifier.size(artworkSize)
         )
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(contentSpacing))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = song.title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isCurrentSong) FontWeight.Bold else FontWeight.Normal,
+                style = titleStyle,
+                fontWeight = titleWeight,
                 color = if (isCurrentSong) LarkBlueAccent else Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2153,7 +2195,7 @@ fun SongRowItem(
 
                 Text(
                     text = "${song.artist} • ${song.album}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = subtitleStyle,
                     color = LarkTextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2179,10 +2221,13 @@ fun SongArtwork(
     albumArtUri: String?,
     modifier: Modifier = Modifier,
     showEqualizerOverlay: Boolean = false,
-    isPlaying: Boolean = false
+    isPlaying: Boolean = false,
+    cornerRadius: Dp = 8.dp,
+    placeholderIconSize: Dp = 24.dp,
+    equalizerBarSize: Dp = 18.dp
 ) {
     Surface(
-        modifier = modifier.clip(RoundedCornerShape(8.dp)),
+        modifier = modifier.clip(RoundedCornerShape(cornerRadius)),
         color = LarkSurfaceDark
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -2190,7 +2235,7 @@ fun SongArtwork(
                 imageVector = Icons.Default.Album,
                 contentDescription = null,
                 tint = LarkTextSecondary.copy(alpha = 0.45f),
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(placeholderIconSize)
             )
             if (!albumArtUri.isNullOrBlank()) {
                 AsyncImage(
@@ -2208,7 +2253,10 @@ fun SongArtwork(
                         .background(Color.Black.copy(alpha = 0.55f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    EqualizerBarsOverlay(isPlaying = isPlaying)
+                    EqualizerBarsOverlay(
+                        isPlaying = isPlaying,
+                        size = equalizerBarSize
+                    )
                 }
             }
         }
@@ -2217,7 +2265,8 @@ fun SongArtwork(
 
 @Composable
 private fun EqualizerBarsOverlay(
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    size: Dp = 18.dp
 ) {
     val transition = rememberInfiniteTransition(label = "eq_bars")
     val bar1 by transition.animateFloat(
@@ -2252,8 +2301,8 @@ private fun EqualizerBarsOverlay(
 
     Row(
         modifier = Modifier
-            .width(18.dp)
-            .height(18.dp),
+            .width(size)
+            .height(size),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.Bottom
     ) {
@@ -2485,6 +2534,8 @@ internal fun MediaInfoEditDialog(
 
 @Composable
 private fun SettingsDialog(
+    currentSongItemSize: SongItemSize,
+    onSelectSongItemSize: (SongItemSize) -> Unit,
     currentVisualizerStyle: VisualizerStyle,
     onSelectVisualizerStyle: (VisualizerStyle) -> Unit,
     hiddenSongs: List<Song>,
@@ -2516,10 +2567,82 @@ private fun SettingsDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Sección 1: Efecto Visualizador del Reproductor
+                // Sección 1: Tamaño de canciones en la lista
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ViewAgenda,
+                        contentDescription = null,
+                        tint = LarkBlueAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Tamaño de canciones en la lista",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SongItemSize.entries.forEach { sizeOption ->
+                        val isSelected = currentSongItemSize == sizeOption
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) LarkBlueAccent.copy(alpha = 0.16f)
+                                    else LarkSurfaceDark
+                                )
+                                .border(
+                                    width = if (isSelected) 1.dp else 0.dp,
+                                    color = if (isSelected) LarkBlueAccent else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelectSongItemSize(sizeOption) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sizeOption.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) LarkBlueAccent else Color.White
+                                )
+                                Text(
+                                    text = sizeOption.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LarkTextSecondary
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Seleccionado",
+                                    tint = LarkBlueAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                // Sección 2: Efecto Visualizador del Reproductor
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2589,7 +2712,7 @@ private fun SettingsDialog(
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
-                // Sección 2: Canciones Ocultas
+                // Sección 3: Canciones Ocultas
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2621,16 +2744,11 @@ private fun SettingsDialog(
                         color = LarkTextSecondary
                     )
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp),
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(
-                            items = hiddenSongs,
-                            key = { it.id }
-                        ) { hiddenSong ->
+                        hiddenSongs.forEach { hiddenSong ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

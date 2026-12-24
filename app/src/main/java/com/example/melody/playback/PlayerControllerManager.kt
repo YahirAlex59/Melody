@@ -181,6 +181,24 @@ class PlayerControllerManager(private val context: Context) {
         }
     }
 
+    fun setPlaybackModeRepeatOne() {
+        val mediaController = controller ?: return
+        mediaController.shuffleModeEnabled = false
+        mediaController.repeatMode = Player.REPEAT_MODE_ONE
+    }
+
+    fun setPlaybackModeRepeatAll() {
+        val mediaController = controller ?: return
+        mediaController.shuffleModeEnabled = false
+        mediaController.repeatMode = Player.REPEAT_MODE_ALL
+    }
+
+    fun setPlaybackModeShuffle() {
+        val mediaController = controller ?: return
+        mediaController.shuffleModeEnabled = true
+        mediaController.repeatMode = Player.REPEAT_MODE_ALL
+    }
+
     fun release() {
         controller?.let { mediaController ->
             listeners.forEach { mediaController.removeListener(it) }
