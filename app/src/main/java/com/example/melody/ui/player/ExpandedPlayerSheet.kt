@@ -46,14 +46,13 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -68,29 +67,40 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Celebration
+import androidx.compose.material.icons.rounded.ElectricBolt
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Nightlife
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -116,6 +126,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -172,7 +183,6 @@ import kotlin.math.sin
 private enum class ExpandedPlayerViewMode {
     ARTWORK,
     LYRICS,
-    EQUALIZER,
     QUEUE
 }
 
@@ -218,6 +228,7 @@ fun ExpandablePlayerContainer(
     onSelectEqualizerPreset: (EqualizerPreset) -> Unit,
     onSetEqualizerBandLevel: (Int, Int) -> Unit,
     onSetBassBoostStrength: (Int) -> Unit,
+    onResetEqualizer: () -> Unit,
     onAddSongToPlaylist: (Long, Long) -> Unit,
     onCreatePlaylistAndAddSong: (String, Long) -> Unit,
     onSaveSongMetadata: (Long, String, String, String) -> Unit,
@@ -231,6 +242,7 @@ fun ExpandablePlayerContainer(
     val coroutineScope = rememberCoroutineScope()
 
     val expandProgress = remember { Animatable(0f) }
+    val eqProgress = remember { Animatable(0f) }
     var viewMode by remember { mutableStateOf(ExpandedPlayerViewMode.ARTWORK) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragPosition by remember { mutableFloatStateOf(0f) }
@@ -313,25 +325,52 @@ fun ExpandablePlayerContainer(
         animateToState(if (shouldExpand) 1f else 0f)
     }
 
+    fun animateEqTo(target: Float) {
+        coroutineScope.launch {
+            eqProgress.animateTo(
+                targetValue = target.coerceIn(0f, 1f),
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 380f
+                )
+            )
+        }
+    }
+
+    fun settleEqAfterDrag(velocityY: Float) {
+        val shouldKeepOpen = when {
+            velocityY > 550f -> false
+            velocityY < -550f -> true
+            else -> eqProgress.value > 0.65f
+        }
+        animateEqTo(if (shouldKeepOpen) 1f else 0f)
+    }
+
     LaunchedEffect(expandProgress.value, expandProgress.isRunning) {
-        if (expandProgress.value <= 0.001f && !expandProgress.isRunning && viewMode != ExpandedPlayerViewMode.ARTWORK) {
-            viewMode = ExpandedPlayerViewMode.ARTWORK
+        if (expandProgress.value <= 0.001f && !expandProgress.isRunning) {
+            if (viewMode != ExpandedPlayerViewMode.ARTWORK) {
+                viewMode = ExpandedPlayerViewMode.ARTWORK
+            }
+            if (eqProgress.value > 0f) {
+                eqProgress.snapTo(0f)
+            }
         }
     }
 
     BackHandler(enabled = expandProgress.value > 0.5f) {
-        if (viewMode != ExpandedPlayerViewMode.ARTWORK) {
-            viewMode = ExpandedPlayerViewMode.ARTWORK
-        } else {
-            animateToState(0f)
+        when {
+            eqProgress.value > 0.35f -> animateEqTo(0f)
+            viewMode != ExpandedPlayerViewMode.ARTWORK -> viewMode = ExpandedPlayerViewMode.ARTWORK
+            else -> animateToState(0f)
         }
     }
 
     val swipeThresholdPx = with(density) { 72.dp.toPx() }
     val maxVisualOffsetPx = with(density) { 42.dp.toPx() }
+    val miniMetrics = miniPlayerMetricsFor(uiState.songItemSize)
     val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val collapsedHeightDp = MiniPlayerCollapsedContentHeight + navBarBottomDp
+    val collapsedHeightDp = miniMetrics.contentHeight + navBarBottomDp
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxHeightDp = maxHeight
@@ -341,6 +380,13 @@ fun ExpandablePlayerContainer(
         }
 
         val progress = expandProgress.value.coerceIn(0f, 1f)
+        val eqP = if (viewMode == ExpandedPlayerViewMode.ARTWORK) {
+            eqProgress.value.coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val mainControlsAlpha = (1f - eqP * 2.2f).coerceIn(0f, 1f)
+        val eqHeaderAlpha = ((eqP - 0.3f) / 0.7f).coerceIn(0f, 1f)
         val currentHeightDp = lerpDp(collapsedHeightDp, maxHeightDp, progress)
         val topCornerRadiusDp = lerpDp(20.dp, 0.dp, progress)
         val miniAlpha = (1f - progress * 2.4f).coerceIn(0f, 1f)
@@ -495,232 +541,358 @@ fun ExpandablePlayerContainer(
 
                         when (viewMode) {
                             ExpandedPlayerViewMode.ARTWORK -> {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .statusBarsPadding()
-                                        .navigationBarsPadding()
-                                        .then(collapseDragModifier),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Spacer(modifier = Modifier.height(20.dp))
+                                val eqSheetHeightDp = (maxHeightDp - statusBarTopDp - 74.dp).coerceAtLeast(240.dp)
+                                val eqSheetHeightPx = with(density) { eqSheetHeightDp.toPx() }
+                                val eqPanelColor = lerpColor(animatedBgColor, Color.White, 0.08f)
 
-                                    // Carátula protagonista cuadrada con padding horizontal de 24.dp
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 24.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        VisualizerArtworkStage(
-                                            song = currentSong,
-                                            visualizerStyle = uiState.visualizerStyle,
-                                            isPlaying = uiState.isPlaying,
-                                            currentPositionMs = effectivePosition,
-                                            playbackSpeed = uiState.playbackSpeed,
-                                            equalizerState = uiState.equalizerState,
-                                            rootExpandedOrigin = rootExpandedOrigin,
-                                            onArtworkRectChanged = { rect ->
-                                                measuredExpandedArtRect = rect
-                                            },
-                                            onArtworkClick = {
-                                                if (uiState.currentLyrics.isNotEmpty() || currentSong.hasLyrics) {
-                                                    viewMode = ExpandedPlayerViewMode.LYRICS
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(20.dp))
-
-                                    // Bloque de Título y solo 2 iconos: Favorito y Tres puntos (⋮)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 24.dp, end = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = currentSong.title,
-                                                fontSize = 24.sp,
-                                                lineHeight = 29.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = currentSong.artist,
-                                                fontSize = 15.sp,
-                                                color = Color.White.copy(alpha = 0.72f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                val eqDragDismissModifier = Modifier.pointerInput(eqSheetHeightPx) {
+                                    val tracker = VelocityTracker()
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            tracker.resetTracking()
+                                        },
+                                        onDragCancel = {
+                                            settleEqAfterDrag(velocityY = 0f)
+                                        },
+                                        onDragEnd = {
+                                            settleEqAfterDrag(velocityY = tracker.calculateVelocity().y)
+                                        },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            tracker.addPosition(change.uptimeMillis, change.position)
+                                            change.consume()
+                                            val next = (eqProgress.value - dragAmount / eqSheetHeightPx)
+                                                .coerceIn(0f, 1f)
+                                            coroutineScope.launch {
+                                                eqProgress.snapTo(next)
+                                            }
                                         }
+                                    )
+                                }
 
-                                        IconButton(onClick = { onToggleFavorite(currentSong.id) }) {
-                                            Icon(
-                                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                                contentDescription = if (isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
-                                                tint = if (isFavorite) Color(0xFFFF5C77) else Color.White.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(26.dp)
-                                            )
-                                        }
-
-                                        IconButton(onClick = { showMoreSheet = true }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.MoreVert,
-                                                contentDescription = "Más opciones",
-                                                tint = Color.White.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(26.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(18.dp))
-
-                                    // Barra de progreso fina y minimalista (~3.dp) con tiempos debajo
+                                Box(modifier = Modifier.fillMaxSize()) {
                                     Column(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 24.dp)
+                                            .fillMaxSize()
+                                            .statusBarsPadding()
+                                            .navigationBarsPadding()
+                                            .graphicsLayer { alpha = mainControlsAlpha }
+                                            .then(if (eqP <= 0.05f) collapseDragModifier else Modifier),
+                                        horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
-                                        MinimalistSeekBar(
-                                            value = effectivePosition.toFloat(),
-                                            valueRange = 0f..totalDuration.toFloat(),
-                                            onValueChange = { newValue ->
-                                                isDraggingSlider = true
-                                                sliderDragPosition = newValue
-                                            },
-                                            onValueChangeFinished = {
-                                                onSeekTo(sliderDragPosition.toLong())
-                                                isDraggingSlider = false
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
+                                        Spacer(modifier = Modifier.height(20.dp))
 
-                                        Spacer(modifier = Modifier.height(4.dp))
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = formatMillis(effectivePosition),
-                                                fontSize = 12.sp,
-                                                color = Color.White.copy(alpha = 0.68f)
-                                            )
-                                            Text(
-                                                text = formatMillis(totalDuration),
-                                                fontSize = 12.sp,
-                                                color = Color.White.copy(alpha = 0.68f)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(16.dp))
-
-                                    // Controles de transporte limpios (solo 3 botones grandes en blanco/crema)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 24.dp),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        IconButton(
-                                            onClick = onSkipPrevious,
-                                            modifier = Modifier.size(56.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.FastRewind,
-                                                contentDescription = "Anterior",
-                                                tint = PlayerTransportCream,
-                                                modifier = Modifier.size(44.dp)
-                                            )
-                                        }
-
-                                        IconButton(
-                                            onClick = onTogglePlayPause,
-                                            modifier = Modifier.size(72.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (uiState.isPlaying) "Pausar" else "Reproducir",
-                                                tint = PlayerTransportCream,
-                                                modifier = Modifier.size(60.dp)
-                                            )
-                                        }
-
-                                        IconButton(
-                                            onClick = onSkipNext,
-                                            modifier = Modifier.size(56.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.FastForward,
-                                                contentDescription = "Siguiente",
-                                                tint = PlayerTransportCream,
-                                                modifier = Modifier.size(44.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(18.dp))
-
-                                    // Barra inferior minimalista: Ecualizador | Letra actual / "Ver letras" | Fila
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        IconButton(
-                                            onClick = { viewMode = ExpandedPlayerViewMode.EQUALIZER }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Tune,
-                                                contentDescription = "Ecualizador",
-                                                tint = if (uiState.equalizerState.enabled) {
-                                                    LarkBlueAccent
-                                                } else {
-                                                    Color.White.copy(alpha = 0.85f)
-                                                },
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-
-                                        Text(
-                                            text = currentLyricLine ?: "Ver letras",
-                                            fontSize = 13.sp,
-                                            color = if (currentLyricLine != null) {
-                                                Color.White.copy(alpha = 0.88f)
-                                            } else {
-                                                Color.White.copy(alpha = 0.58f)
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            textAlign = TextAlign.Center,
+                                        // Carátula protagonista cuadrada con padding horizontal de 24.dp
+                                        Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable { viewMode = ExpandedPlayerViewMode.LYRICS }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                        )
-
-                                        IconButton(
-                                            onClick = { viewMode = ExpandedPlayerViewMode.QUEUE }
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 24.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                                contentDescription = "Fila de reproducción",
-                                                tint = Color.White.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(25.dp)
+                                            VisualizerArtworkStage(
+                                                song = currentSong,
+                                                visualizerStyle = uiState.visualizerStyle,
+                                                isPlaying = uiState.isPlaying,
+                                                currentPositionMs = effectivePosition,
+                                                playbackSpeed = uiState.playbackSpeed,
+                                                equalizerState = uiState.equalizerState,
+                                                rootExpandedOrigin = rootExpandedOrigin,
+                                                onArtworkRectChanged = { rect ->
+                                                    measuredExpandedArtRect = rect
+                                                },
+                                                onArtworkClick = {
+                                                    if (eqP <= 0.05f &&
+                                                        (uiState.currentLyrics.isNotEmpty() || currentSong.hasLyrics)
+                                                    ) {
+                                                        viewMode = ExpandedPlayerViewMode.LYRICS
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(20.dp))
+
+                                        // Bloque de Título y solo 2 iconos: Favorito y Tres puntos (⋮)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 24.dp, end = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = currentSong.title,
+                                                    fontSize = 24.sp,
+                                                    lineHeight = 29.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = currentSong.artist,
+                                                    fontSize = 15.sp,
+                                                    color = Color.White.copy(alpha = 0.72f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+
+                                            IconButton(onClick = { onToggleFavorite(currentSong.id) }) {
+                                                Icon(
+                                                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                    contentDescription = if (isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
+                                                    tint = if (isFavorite) Color(0xFFFF5C77) else Color.White.copy(alpha = 0.85f),
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                            }
+
+                                            IconButton(onClick = { showMoreSheet = true }) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "Más opciones",
+                                                    tint = Color.White.copy(alpha = 0.85f),
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(18.dp))
+
+                                        // Barra de progreso fina y minimalista (~3.dp) con tiempos debajo
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 24.dp)
+                                        ) {
+                                            MinimalistSeekBar(
+                                                value = effectivePosition.toFloat(),
+                                                valueRange = 0f..totalDuration.toFloat(),
+                                                onValueChange = { newValue ->
+                                                    isDraggingSlider = true
+                                                    sliderDragPosition = newValue
+                                                },
+                                                onValueChangeFinished = {
+                                                    onSeekTo(sliderDragPosition.toLong())
+                                                    isDraggingSlider = false
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+
+                                            Spacer(modifier = Modifier.height(4.dp))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = formatMillis(effectivePosition),
+                                                    fontSize = 12.sp,
+                                                    color = Color.White.copy(alpha = 0.68f)
+                                                )
+                                                Text(
+                                                    text = formatMillis(totalDuration),
+                                                    fontSize = 12.sp,
+                                                    color = Color.White.copy(alpha = 0.68f)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(16.dp))
+
+                                        // Controles de transporte limpios (solo 3 botones grandes en blanco/crema)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 24.dp),
+                                            horizontalArrangement = Arrangement.SpaceEvenly,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            IconButton(
+                                                onClick = onSkipPrevious,
+                                                modifier = Modifier.size(56.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.FastRewind,
+                                                    contentDescription = "Anterior",
+                                                    tint = PlayerTransportCream,
+                                                    modifier = Modifier.size(44.dp)
+                                                )
+                                            }
+
+                                            IconButton(
+                                                onClick = onTogglePlayPause,
+                                                modifier = Modifier.size(72.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                    contentDescription = if (uiState.isPlaying) "Pausar" else "Reproducir",
+                                                    tint = PlayerTransportCream,
+                                                    modifier = Modifier.size(60.dp)
+                                                )
+                                            }
+
+                                            IconButton(
+                                                onClick = onSkipNext,
+                                                modifier = Modifier.size(56.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.FastForward,
+                                                    contentDescription = "Siguiente",
+                                                    tint = PlayerTransportCream,
+                                                    modifier = Modifier.size(44.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(18.dp))
+
+                                        // Barra inferior minimalista: Ecualizador | Letra actual / "Ver letras" | Fila
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            IconButton(
+                                                onClick = { animateEqTo(1f) }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Tune,
+                                                    contentDescription = "Ecualizador",
+                                                    tint = if (uiState.equalizerState.enabled) {
+                                                        LarkBlueAccent
+                                                    } else {
+                                                        Color.White.copy(alpha = 0.85f)
+                                                    },
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            }
+
+                                            Text(
+                                                text = currentLyricLine ?: "Ver letras",
+                                                fontSize = 13.sp,
+                                                color = if (currentLyricLine != null) {
+                                                    Color.White.copy(alpha = 0.88f)
+                                                } else {
+                                                    Color.White.copy(alpha = 0.58f)
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { viewMode = ExpandedPlayerViewMode.LYRICS }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            )
+
+                                            IconButton(
+                                                onClick = { viewMode = ExpandedPlayerViewMode.QUEUE }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                                    contentDescription = "Fila de reproducción",
+                                                    tint = Color.White.copy(alpha = 0.85f),
+                                                    modifier = Modifier.size(25.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Mini-cabecera y Panel deslizante de Ecualizador estilo MotionEqFragment
+                                    if (eqP > 0.005f) {
+                                        val eqTrackProgress = (effectivePosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+
+                                        // Mini-cabecera superior (deja espacio de 48.dp a la izquierda para la carátula morph)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .align(Alignment.TopCenter)
+                                                .statusBarsPadding()
+                                                .graphicsLayer { alpha = eqHeaderAlpha }
+                                                .then(eqDragDismissModifier)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(72.dp)
+                                                    .clickable { animateEqTo(0f) }
+                                                    .padding(start = 18.dp, end = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Spacer(modifier = Modifier.size(48.dp))
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = currentSong.title,
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = currentSong.artist,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = Color.White.copy(alpha = 0.72f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(onClick = onTogglePlayPause) {
+                                                    Icon(
+                                                        imageVector = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                        contentDescription = if (uiState.isPlaying) "Pausar" else "Reproducir",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(30.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(2.dp)
+                                                    .background(Color.White.copy(alpha = 0.14f))
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(eqTrackProgress)
+                                                        .height(2.dp)
+                                                        .background(Color.White)
+                                                )
+                                            }
+                                        }
+
+                                        // Panel del Ecualizador deslizándose desde abajo
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(eqSheetHeightDp)
+                                                .align(Alignment.BottomCenter)
+                                                .graphicsLayer {
+                                                    translationY = lerp(eqSheetHeightPx, 0f, eqP)
+                                                },
+                                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                                            color = eqPanelColor,
+                                            shadowElevation = 10.dp
+                                        ) {
+                                            EqualizerPanelView(
+                                                equalizerState = uiState.equalizerState,
+                                                dragDismissModifier = eqDragDismissModifier,
+                                                onDismiss = { animateEqTo(0f) },
+                                                onSetEnabled = onSetEqualizerEnabled,
+                                                onSelectPreset = onSelectEqualizerPreset,
+                                                onSetBandLevel = onSetEqualizerBandLevel,
+                                                onReset = onResetEqualizer,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .navigationBarsPadding()
                                             )
                                         }
                                     }
@@ -770,32 +942,6 @@ fun ExpandablePlayerContainer(
                                     )
                                 }
                             }
-
-                            ExpandedPlayerViewMode.EQUALIZER -> {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .statusBarsPadding()
-                                        .navigationBarsPadding()
-                                ) {
-                                    SubViewSimpleHeader(
-                                        title = "Ecualizador",
-                                        onBack = { viewMode = ExpandedPlayerViewMode.ARTWORK },
-                                        modifier = collapseDragModifier
-                                    )
-                                    EqualizerPanelView(
-                                        equalizerState = uiState.equalizerState,
-                                        onSetEnabled = onSetEqualizerEnabled,
-                                        onSelectPreset = onSelectEqualizerPreset,
-                                        onSetBandLevel = onSetEqualizerBandLevel,
-                                        onSetBassBoost = onSetBassBoostStrength,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -811,6 +957,7 @@ fun ExpandablePlayerContainer(
                         duration = totalDuration,
                         onTogglePlayPause = onTogglePlayPause,
                         onCyclePlaybackMode = onCyclePlaybackMode,
+                        songItemSize = uiState.songItemSize,
                         showArtwork = false,
                         textTranslationX = animatedHorizontalDragOffset.coerceIn(-maxVisualOffsetPx, maxVisualOffsetPx),
                         modifier = Modifier
@@ -908,11 +1055,11 @@ fun ExpandablePlayerContainer(
                     )
                 }
 
-                // CAPA 3: Carátula única compartida con Morph continuo (48.dp / 8.dp -> protagonista / 16.dp)
-                val collapsedXPx = with(density) { 14.dp.toPx() }
-                val collapsedYPx = with(density) { 10.dp.toPx() }
-                val collapsedSizePx = with(density) { 48.dp.toPx() }
-                val collapsedCornerPx = with(density) { 8.dp.toPx() }
+                // CAPA 3: Carátula única compartida con Morph continuo (sincronizada con SongItemSize -> protagonista / 16.dp)
+                val collapsedXPx = with(density) { miniMetrics.startPadding.toPx() }
+                val collapsedYPx = with(density) { miniMetrics.verticalPadding.toPx() }
+                val collapsedSizePx = with(density) { miniMetrics.artworkSize.toPx() }
+                val collapsedCornerPx = with(density) { miniMetrics.artworkCornerRadius.toPx() }
 
                 val fallbackTargetSizePx = with(density) { (maxWidthDp - 48.dp).coerceAtLeast(180.dp).toPx() }
                 val fallbackTargetXPx = with(density) { (maxWidthDp.toPx() - fallbackTargetSizePx) / 2f }
@@ -928,20 +1075,32 @@ fun ExpandablePlayerContainer(
                 val artAlpha = if (showSharedAtExpanded) 1f else miniAlpha
 
                 if (artAlpha > 0.01f) {
-                    val curX = lerp(collapsedXPx, targetRect.xPx, artProgress)
-                    val curY = lerp(collapsedYPx, targetRect.yPx, artProgress)
-                    val curSizePx = lerp(collapsedSizePx, targetRect.sizePx, artProgress)
-                    val curSizeDp = with(density) { curSizePx.toDp() }
-                    val targetCornerPx = if (uiState.visualizerStyle == VisualizerStyle.CIRCULAR_SPECTRUM) {
+                    val baseX = lerp(collapsedXPx, targetRect.xPx, artProgress)
+                    val baseY = lerp(collapsedYPx, targetRect.yPx, artProgress)
+                    val baseSizePx = lerp(collapsedSizePx, targetRect.sizePx, artProgress)
+                    val baseTargetCornerPx = if (uiState.visualizerStyle == VisualizerStyle.CIRCULAR_SPECTRUM) {
                         targetRect.sizePx / 2f
                     } else {
                         with(density) { 16.dp.toPx() }
                     }
-                    val curCornerDp = with(density) { lerp(collapsedCornerPx, targetCornerPx, artProgress).toDp() }
+                    val baseCornerPx = lerp(collapsedCornerPx, baseTargetCornerPx, artProgress)
+
+                    // Destino de la carátula en la mini-cabecera del Ecualizador (eqProgress = 1f)
+                    val eqArtXPx = with(density) { 18.dp.toPx() }
+                    val eqArtYPx = with(density) { (statusBarTopDp + 12.dp).toPx() }
+                    val eqArtSizePx = with(density) { 48.dp.toPx() }
+                    val eqArtCornerPx = with(density) { 10.dp.toPx() }
+
+                    val curX = lerp(baseX, eqArtXPx, eqP)
+                    val curY = lerp(baseY, eqArtYPx, eqP)
+                    val curSizePx = lerp(baseSizePx, eqArtSizePx, eqP)
+                    val curSizeDp = with(density) { curSizePx.toDp() }
+                    val curCornerDp = with(density) { lerp(baseCornerPx, eqArtCornerPx, eqP).toDp() }
                     val artworkShape = RoundedCornerShape(curCornerDp)
 
                     val swipeTranslationX = animatedHorizontalDragOffset
                         .coerceIn(-maxVisualOffsetPx, maxVisualOffsetPx) * (1f - artProgress)
+                    val effectAlpha = expandedAlpha * (1f - eqP)
 
                     Box(
                         modifier = Modifier
@@ -958,11 +1117,11 @@ fun ExpandablePlayerContainer(
                             .then(
                                 if (showSharedAtExpanded &&
                                     uiState.visualizerStyle == VisualizerStyle.CIRCULAR_SPECTRUM &&
-                                    expandedAlpha > 0.01f
+                                    effectAlpha > 0.01f
                                 ) {
                                     Modifier.border(
                                         width = 2.dp,
-                                        color = LarkBlueAccent.copy(alpha = 0.6f * expandedAlpha),
+                                        color = LarkBlueAccent.copy(alpha = 0.6f * effectAlpha),
                                         shape = artworkShape
                                     )
                                 } else {
@@ -970,10 +1129,12 @@ fun ExpandablePlayerContainer(
                                 }
                             )
                             .then(
-                                if (showSharedAtExpanded && progress > 0.9f &&
+                                if (showSharedAtExpanded && progress > 0.9f && eqP <= 0.05f &&
                                     (uiState.currentLyrics.isNotEmpty() || currentSong.hasLyrics)
                                 ) {
                                     Modifier.clickable { viewMode = ExpandedPlayerViewMode.LYRICS }
+                                } else if (showSharedAtExpanded && eqP > 0.85f) {
+                                    Modifier.clickable { animateEqTo(0f) }
                                 } else {
                                     Modifier
                                 }
@@ -986,7 +1147,7 @@ fun ExpandablePlayerContainer(
 
                         if (showSharedAtExpanded &&
                             uiState.visualizerStyle == VisualizerStyle.WAVEFORM &&
-                            expandedAlpha > 0.01f
+                            effectAlpha > 0.01f
                         ) {
                             WaveformArtworkOverlay(
                                 song = currentSong,
@@ -996,7 +1157,7 @@ fun ExpandablePlayerContainer(
                                 equalizerState = uiState.equalizerState,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { alpha = expandedAlpha }
+                                    .graphicsLayer { alpha = effectAlpha }
                             )
                         }
                     }
@@ -2035,179 +2196,361 @@ private fun ArtworkContent(
 @Composable
 private fun EqualizerPanelView(
     equalizerState: EqualizerUiState,
+    dragDismissModifier: Modifier,
+    onDismiss: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
     onSelectPreset: (EqualizerPreset) -> Unit,
     onSetBandLevel: (Int, Int) -> Unit,
-    onSetBassBoost: (Int) -> Unit,
+    onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (equalizerState.enabled) 1f else 0.42f,
+        animationSpec = tween(220),
+        label = "eq_enabled_alpha"
+    )
+
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.Black.copy(alpha = 0.24f))
-            .padding(16.dp)
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 10.dp)
     ) {
+        // Zona de arrastre y cabecera del panel (chevron + título + Reiniciar + Switch)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(dragDismissModifier)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onDismiss)
+                    .padding(top = 6.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Cerrar ecualizador",
+                    tint = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Ecualizador",
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onReset)
+                            .padding(vertical = 3.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reiniciar ecualizador",
+                            tint = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Reiniciar",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+
+                Switch(
+                    checked = equalizerState.enabled,
+                    onCheckedChange = onSetEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF0E171E),
+                        checkedTrackColor = Color.White,
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+                        uncheckedBorderColor = Color.Transparent
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Consola de barras verticales lado a lado
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(196.dp)
+                .graphicsLayer { alpha = contentAlpha },
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "Ecualizador y Efectos",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-                Text(
-                    text = if (equalizerState.enabled) {
-                        "Preajuste: ${equalizerState.preset.label}"
-                    } else {
-                        "Desactivado (activa para ajustar bandas)"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (equalizerState.enabled) LarkBlueAccent else Color.White.copy(alpha = 0.72f)
-                )
-            }
-
-            Switch(
-                checked = equalizerState.enabled,
-                onCheckedChange = onSetEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color(0xFF06131C),
-                    checkedTrackColor = LarkBlueAccent,
-                    uncheckedThumbColor = LarkTextSecondary,
-                    uncheckedTrackColor = LarkSurfaceElevated
-                )
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(EqualizerPreset.entries) { preset ->
-                val selected = equalizerState.preset == preset && equalizerState.enabled
-                FilterChip(
-                    selected = selected,
-                    onClick = { onSelectPreset(preset) },
-                    label = {
-                        Text(
-                            text = preset.label,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = Color.White.copy(alpha = 0.12f),
-                        labelColor = Color.White.copy(alpha = 0.8f),
-                        selectedContainerColor = LarkBlueAccent,
-                        selectedLabelColor = Color(0xFF06131C)
-                    ),
-                    border = null
+            equalizerState.bands.forEachIndexed { index, band ->
+                VerticalEqualizerBandSlider(
+                    band = band,
+                    bandIndex = index,
+                    onLevelChange = { level -> onSetBandLevel(band.index, level) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        Column(
+        // Cuadrícula desplazable de 2 columnas con los 16 preajustes de Lark Player
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .graphicsLayer { alpha = contentAlpha },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 14.dp)
         ) {
-            equalizerState.bands.forEach { band ->
-                val minLevel = band.minLevelMillibels.toFloat()
-                val maxLevel = band.maxLevelMillibels.toFloat().coerceAtLeast(minLevel + 100f)
-                val dbValue = band.levelMillibels / 100
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = band.formattedFrequency,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%+d dB", dbValue),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (equalizerState.enabled) LarkBlueAccent else Color.White.copy(alpha = 0.65f)
-                        )
-                    }
-
-                    Slider(
-                        value = band.levelMillibels.toFloat().coerceIn(minLevel, maxLevel),
-                        onValueChange = { newValue ->
-                            onSetBandLevel(band.index, newValue.toInt())
-                        },
-                        valueRange = minLevel..maxLevel,
-                        enabled = equalizerState.enabled,
-                        colors = SliderDefaults.colors(
-                            thumbColor = LarkBlueAccent,
-                            activeTrackColor = LarkBlueAccent,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                        )
-                    )
-                }
-            }
-
-            val bassPercent = (equalizerState.bassBoostStrength / 10).coerceIn(0, 100)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.1f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Refuerzo de graves (Bass Boost)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "$bassPercent%",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (equalizerState.enabled) LarkBlueAccent else Color.White.copy(alpha = 0.65f)
-                    )
-                }
-
-                Slider(
-                    value = equalizerState.bassBoostStrength.toFloat().coerceIn(0f, 1000f),
-                    onValueChange = { newValue ->
-                        onSetBassBoost(newValue.toInt())
-                    },
-                    valueRange = 0f..1000f,
-                    enabled = equalizerState.enabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = LarkBlueAccent,
-                        activeTrackColor = LarkBlueAccent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                    )
+            gridItems(
+                items = EqualizerPreset.entries,
+                key = { it.name }
+            ) { preset ->
+                val isSelected = equalizerState.preset == preset && equalizerState.enabled
+                EqualizerPresetCard(
+                    preset = preset,
+                    selected = isSelected,
+                    onClick = { onSelectPreset(preset) }
                 )
             }
         }
     }
+}
+
+@Composable
+private fun VerticalEqualizerBandSlider(
+    band: com.example.melody.domain.model.EqualizerBand,
+    bandIndex: Int,
+    onLevelChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val minLevel = band.minLevelMillibels.toFloat()
+    val maxLevel = band.maxLevelMillibels.toFloat().coerceAtLeast(minLevel + 100f)
+    val span = (maxLevel - minLevel).coerceAtLeast(1f)
+    val targetFraction = ((band.levelMillibels.toFloat() - minLevel) / span).coerceIn(0f, 1f)
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(targetFraction) }
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+    val currentOnLevelChange by rememberUpdatedState(onLevelChange)
+
+    // Animación fluida en cascada/onda al cambiar de preajuste; 1:1 al arrastrar
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (isDragging) dragFraction else targetFraction,
+        animationSpec = if (isDragging) {
+            tween(durationMillis = 0)
+        } else {
+            spring(
+                dampingRatio = 0.78f,
+                stiffness = (360f - bandIndex * 22f).coerceAtLeast(200f)
+            )
+        },
+        label = "eq_band_$bandIndex"
+    )
+
+    val displayedLevelMb = if (isDragging) {
+        (minLevel + dragFraction * span).roundToInt()
+    } else {
+        band.levelMillibels
+    }
+    val dbValue = (displayedLevelMb / 100f).roundToInt()
+    val dbLabel = when {
+        dbValue > 0 -> "+$dbValue"
+        else -> dbValue.toString()
+    }
+
+    fun yToFraction(yPx: Float, thumbRadiusPx: Float): Float {
+        val top = thumbRadiusPx
+        val bottom = (trackHeightPx - thumbRadiusPx).coerceAtLeast(top + 1f)
+        val clamped = yPx.coerceIn(top, bottom)
+        return (1f - (clamped - top) / (bottom - top)).coerceIn(0f, 1f)
+    }
+
+    val thumbRadiusDp = 9.dp
+    val thumbRadiusPx = with(LocalDensity.current) { thumbRadiusDp.toPx() }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = dbLabel,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (dbValue != 0) Color.White else Color.White.copy(alpha = 0.72f),
+            maxLines = 1
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                .pointerInput(band.index, minLevel, maxLevel) {
+                    detectTapGestures { offset ->
+                        val frac = yToFraction(offset.y, thumbRadiusPx)
+                        dragFraction = frac
+                        currentOnLevelChange((minLevel + frac * span).roundToInt())
+                    }
+                }
+                .pointerInput(band.index, minLevel, maxLevel) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            val frac = yToFraction(offset.y, thumbRadiusPx)
+                            dragFraction = frac
+                            currentOnLevelChange((minLevel + frac * span).roundToInt())
+                        },
+                        onDragCancel = { isDragging = false },
+                        onDragEnd = { isDragging = false },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            val frac = yToFraction(change.position.y, thumbRadiusPx)
+                            dragFraction = frac
+                            currentOnLevelChange((minLevel + frac * span).roundToInt())
+                        }
+                    )
+                }
+        ) {
+            val centerX = size.width / 2f
+            val topY = thumbRadiusPx
+            val bottomY = (size.height - thumbRadiusPx).coerceAtLeast(topY + 1f)
+            val usableHeight = bottomY - topY
+            val zeroFraction = ((0f - minLevel) / span).coerceIn(0f, 1f)
+            val zeroY = bottomY - zeroFraction * usableHeight
+            val thumbY = bottomY - animatedFraction * usableHeight
+            val strokePx = 4.dp.toPx()
+
+            // Pista vertical translúcida completa
+            drawLine(
+                color = Color.White.copy(alpha = 0.22f),
+                start = Offset(centerX, topY),
+                end = Offset(centerX, bottomY),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round
+            )
+
+            // Relleno activo desde el centro (0 dB) hasta el pulgar
+            drawLine(
+                color = Color.White.copy(alpha = 0.92f),
+                start = Offset(centerX, zeroY),
+                end = Offset(centerX, thumbY),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round
+            )
+
+            // Marca sutil del centro (0 dB)
+            drawCircle(
+                color = Color.White.copy(alpha = 0.45f),
+                radius = 2.5.dp.toPx(),
+                center = Offset(centerX, zeroY)
+            )
+
+            // Círculo blanco deslizante
+            drawCircle(
+                color = Color.White,
+                radius = if (isDragging) thumbRadiusPx * 1.12f else thumbRadiusPx,
+                center = Offset(centerX, thumbY)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = band.shortFrequencyLabel,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.72f),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun EqualizerPresetCard(
+    preset: EqualizerPreset,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val containerColor = if (selected) {
+        Color.White.copy(alpha = 0.2f)
+    } else {
+        Color.Black.copy(alpha = 0.2f)
+    }
+    val borderColor = if (selected) {
+        Color.White.copy(alpha = 0.9f)
+    } else {
+        Color.White.copy(alpha = 0.14f)
+    }
+    val contentColor = if (selected) Color.White else Color.White.copy(alpha = 0.85f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(78.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .border(width = 1.dp, color = borderColor, shape = RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.Start
+    ) {
+        Icon(
+            imageVector = presetIconFor(preset),
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = preset.label,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun presetIconFor(preset: EqualizerPreset): ImageVector = when (preset) {
+    EqualizerPreset.CUSTOM -> Icons.Rounded.Tune
+    EqualizerPreset.BASS_BOOST -> Icons.Rounded.Speaker
+    EqualizerPreset.VOCAL_BOOST -> Icons.Rounded.Mic
+    EqualizerPreset.TREBLE_BOOST -> Icons.Rounded.AutoAwesome
+    EqualizerPreset.NORMAL -> Icons.Rounded.Equalizer
+    EqualizerPreset.POP -> Icons.Rounded.Star
+    EqualizerPreset.HIP_HOP -> Icons.Rounded.GraphicEq
+    EqualizerPreset.ROCK -> Icons.Rounded.Bolt
+    EqualizerPreset.ELECTRONIC -> Icons.Rounded.ElectricBolt
+    EqualizerPreset.HEAVY_METAL -> Icons.Rounded.RecordVoiceOver
+    EqualizerPreset.RNB -> Icons.Rounded.Nightlife
+    EqualizerPreset.FOLK -> Icons.Rounded.MusicNote
+    EqualizerPreset.DANCE -> Icons.Rounded.Celebration
+    EqualizerPreset.JAZZ -> Icons.AutoMirrored.Rounded.QueueMusic
+    EqualizerPreset.CLASSICAL -> Icons.Rounded.Piano
+    EqualizerPreset.LATIN -> Icons.Rounded.GraphicEq
 }
 
 @Composable

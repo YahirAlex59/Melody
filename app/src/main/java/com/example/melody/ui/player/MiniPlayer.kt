@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
@@ -59,9 +60,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.example.melody.domain.model.Song
+import com.example.melody.domain.model.SongItemSize
 import com.example.melody.ui.library.SongArtwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,8 +74,56 @@ import kotlin.math.min
 
 internal val DefaultMiniPlayerBackground = Color(0xFF1B2A34)
 internal val MiniPlayerDarkMixTarget = Color(0xFF141C22)
-internal val MiniPlayerCollapsedContentHeight = 68.dp // 10.dp top + 48.dp artwork + 10.dp bottom
 private val miniPlayerColorCache = LruCache<String, Color>(64)
+
+@Immutable
+internal data class MiniPlayerMetrics(
+    val artworkSize: Dp,
+    val artworkCornerRadius: Dp,
+    val startPadding: Dp,
+    val endPadding: Dp,
+    val verticalPadding: Dp,
+    val contentHeight: Dp,
+    val artworkTextSpacing: Dp,
+    val titleArtistSpacing: Dp,
+    val modeButtonSize: Dp,
+    val modeIconSize: Dp,
+    val playButtonSize: Dp,
+    val playIconSize: Dp
+)
+
+internal fun miniPlayerMetricsFor(songItemSize: SongItemSize): MiniPlayerMetrics =
+    when (songItemSize) {
+        SongItemSize.LARGE -> MiniPlayerMetrics(
+            artworkSize = 60.dp,
+            artworkCornerRadius = 12.dp,
+            startPadding = 16.dp,
+            endPadding = 14.dp,
+            verticalPadding = 10.dp,
+            contentHeight = 80.dp, // 10.dp + 60.dp + 10.dp
+            artworkTextSpacing = 14.dp,
+            titleArtistSpacing = 3.dp,
+            modeButtonSize = 42.dp,
+            modeIconSize = 24.dp,
+            playButtonSize = 46.dp,
+            playIconSize = 24.dp
+        )
+
+        SongItemSize.COMPACT -> MiniPlayerMetrics(
+            artworkSize = 48.dp,
+            artworkCornerRadius = 8.dp,
+            startPadding = 16.dp,
+            endPadding = 14.dp,
+            verticalPadding = 10.dp,
+            contentHeight = 68.dp, // 10.dp + 48.dp + 10.dp
+            artworkTextSpacing = 12.dp,
+            titleArtistSpacing = 2.dp,
+            modeButtonSize = 40.dp,
+            modeIconSize = 22.dp,
+            playButtonSize = 42.dp,
+            playIconSize = 22.dp
+        )
+    }
 
 internal suspend fun extractMiniPlayerColor(
     context: Context,
@@ -199,10 +251,24 @@ internal fun MiniPlayerControlsRow(
     duration: Long,
     onTogglePlayPause: () -> Unit,
     onCyclePlaybackMode: () -> Unit,
+    songItemSize: SongItemSize = SongItemSize.LARGE,
     showArtwork: Boolean = true,
     textTranslationX: Float = 0f,
     modifier: Modifier = Modifier
 ) {
+    val metrics = miniPlayerMetricsFor(songItemSize)
+    val isLarge = songItemSize == SongItemSize.LARGE
+    val titleStyle = if (isLarge) {
+        MaterialTheme.typography.bodyLarge.copy(fontSize = 16.5.sp)
+    } else {
+        MaterialTheme.typography.bodyMedium
+    }
+    val artistStyle = if (isLarge) {
+        MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
+    } else {
+        MaterialTheme.typography.bodySmall
+    }
+
     val progress = if (duration > 0L) {
         (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -223,8 +289,13 @@ internal fun MiniPlayerControlsRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(MiniPlayerCollapsedContentHeight)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .height(metrics.contentHeight)
+            .padding(
+                start = metrics.startPadding,
+                end = metrics.endPadding,
+                top = metrics.verticalPadding,
+                bottom = metrics.verticalPadding
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -238,27 +309,30 @@ internal fun MiniPlayerControlsRow(
                     albumArtUri = currentSong.albumArtUri,
                     showEqualizerOverlay = false,
                     isPlaying = false,
-                    modifier = Modifier.size(48.dp)
+                    cornerRadius = metrics.artworkCornerRadius,
+                    placeholderIconSize = if (isLarge) 28.dp else 24.dp,
+                    modifier = Modifier.size(metrics.artworkSize)
                 )
             } else {
                 // Espacio reservado para la carátula compartida con Morph
-                Spacer(modifier = Modifier.size(48.dp))
+                Spacer(modifier = Modifier.size(metrics.artworkSize))
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(metrics.artworkTextSpacing))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = currentSong.title,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = titleStyle,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.height(metrics.titleArtistSpacing))
                 Text(
                     text = currentSong.artist,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = artistStyle,
                     color = Color.White.copy(alpha = 0.72f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -270,13 +344,13 @@ internal fun MiniPlayerControlsRow(
 
         IconButton(
             onClick = onCyclePlaybackMode,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(metrics.modeButtonSize)
         ) {
             Icon(
                 imageVector = modeIcon,
                 contentDescription = modeDescription,
                 tint = Color.White.copy(alpha = 0.88f),
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(metrics.modeIconSize)
             )
         }
 
@@ -284,7 +358,7 @@ internal fun MiniPlayerControlsRow(
 
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .size(metrics.playButtonSize)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.28f))
                 .clickable(onClick = onTogglePlayPause),
@@ -326,7 +400,7 @@ internal fun MiniPlayerControlsRow(
                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                 contentDescription = if (isPlaying) "Pausar" else "Reproducir",
                 tint = Color.White,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(metrics.playIconSize)
             )
         }
     }
@@ -345,6 +419,7 @@ fun MiniPlayer(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onExpand: () -> Unit,
+    songItemSize: SongItemSize = SongItemSize.LARGE,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -415,6 +490,7 @@ fun MiniPlayer(
             duration = duration,
             onTogglePlayPause = onTogglePlayPause,
             onCyclePlaybackMode = onCyclePlaybackMode,
+            songItemSize = songItemSize,
             showArtwork = true,
             textTranslationX = animatedDragOffset.coerceIn(-maxVisualOffsetPx, maxVisualOffsetPx),
             modifier = Modifier.navigationBarsPadding()

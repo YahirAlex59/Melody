@@ -96,9 +96,37 @@ object AudioEffectsManager {
     @Synchronized
     fun selectPreset(preset: EqualizerPreset) {
         val currentBands = _state.value.bands.ifEmpty { defaultEqualizerBands() }
+
+        if (preset == EqualizerPreset.CUSTOM) {
+            if (!_state.value.enabled) {
+                setEnabled(true)
+            }
+            _state.update {
+                it.copy(
+                    enabled = true,
+                    preset = EqualizerPreset.CUSTOM
+                )
+            }
+            return
+        }
+
+        val curve = preset.bandLevelsMillibels
+        val lastBandIdx = (currentBands.size - 1).coerceAtLeast(1)
+        val lastCurveIdx = (curve.size - 1).coerceAtLeast(0)
+
         val updatedBands = currentBands.mapIndexed { index, band ->
-            val target = preset.bandLevelsMillibels.getOrElse(index) { 0 }
-                .coerceIn(band.minLevelMillibels, band.maxLevelMillibels)
+            val interpolatedTarget = if (currentBands.size == curve.size) {
+                curve[index]
+            } else if (curve.size == 1) {
+                curve[0]
+            } else {
+                val pos = (index.toFloat() / lastBandIdx.toFloat()) * lastCurveIdx
+                val lower = pos.toInt().coerceIn(0, lastCurveIdx)
+                val upper = (lower + 1).coerceIn(0, lastCurveIdx)
+                val frac = pos - lower
+                (curve[lower] + (curve[upper] - curve[lower]) * frac).toInt()
+            }
+            val target = interpolatedTarget.coerceIn(band.minLevelMillibels, band.maxLevelMillibels)
             try {
                 equalizer?.setBandLevel(index.toShort(), target.toShort())
             } catch (e: Exception) {
@@ -106,14 +134,56 @@ object AudioEffectsManager {
             }
             band.copy(levelMillibels = target)
         }
-        if (!_state.value.enabled) {
-            setEnabled(true)
+
+        val targetBass = preset.bassBoostStrength.coerceIn(0, 1000)
+        try {
+            equalizer?.enabled = true
+            bassBoost?.let { bb ->
+                bb.enabled = targetBass > 0
+                if (bb.strengthSupported) {
+                    bb.setStrength(targetBass.toShort())
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
+
         _state.update {
             it.copy(
                 enabled = true,
                 preset = preset,
-                bands = updatedBands
+                bands = updatedBands,
+                bassBoostStrength = targetBass
+            )
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        val currentBands = _state.value.bands.ifEmpty { defaultEqualizerBands() }
+        val resetBands = currentBands.mapIndexed { index, band ->
+            try {
+                equalizer?.setBandLevel(index.toShort(), 0.toShort())
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            band.copy(levelMillibels = 0)
+        }
+        try {
+            bassBoost?.let { bb ->
+                bb.enabled = false
+                if (bb.strengthSupported) {
+                    bb.setStrength(0.toShort())
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        _state.update {
+            it.copy(
+                preset = EqualizerPreset.NORMAL,
+                bands = resetBands,
+                bassBoostStrength = 0
             )
         }
     }

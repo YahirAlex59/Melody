@@ -18,7 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.melody.ui.library.LibraryScreen
 import com.example.melody.ui.player.ExpandablePlayerContainer
-import com.example.melody.ui.player.MiniPlayerCollapsedContentHeight
+import com.example.melody.ui.player.miniPlayerMetricsFor
 import com.example.melody.ui.theme.LarkBackgroundDark
 import com.example.melody.ui.theme.MelodyTheme
 import com.example.melody.ui.viewmodel.PlayerViewModel
@@ -41,8 +41,9 @@ fun MelodyApp(
 ) {
     val uiState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val miniMetrics = miniPlayerMetricsFor(uiState.songItemSize)
     val bottomContentPadding = if (uiState.currentSong != null) {
-        MiniPlayerCollapsedContentHeight + navBarBottom
+        miniMetrics.contentHeight + navBarBottom
     } else {
         navBarBottom
     }
@@ -103,6 +104,7 @@ fun MelodyApp(
                 onSelectEqualizerPreset = playerViewModel::selectEqualizerPreset,
                 onSetEqualizerBandLevel = playerViewModel::setEqualizerBandLevel,
                 onSetBassBoostStrength = playerViewModel::setBassBoostStrength,
+                onResetEqualizer = playerViewModel::resetEqualizer,
                 onAddSongToPlaylist = playerViewModel::addSongToPlaylist,
                 onCreatePlaylistAndAddSong = playerViewModel::createPlaylistAndAddSong,
                 onSaveSongMetadata = playerViewModel::saveSongMetadata,

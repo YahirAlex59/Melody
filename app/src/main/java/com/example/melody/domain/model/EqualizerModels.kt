@@ -1,5 +1,7 @@
 package com.example.melody.domain.model
 
+import java.util.Locale
+
 enum class SmartPlaylistType(
     val id: String,
     val title: String,
@@ -35,15 +37,25 @@ enum class VisualizerStyle(
 
 enum class EqualizerPreset(
     val label: String,
-    val bandLevelsMillibels: List<Int>
+    val bandLevelsMillibels: List<Int>,
+    val bassBoostStrength: Int = 0
 ) {
-    NORMAL("Normal", listOf(0, 0, 0, 0, 0)),
-    ROCK("Rock", listOf(500, 300, -100, 300, 500)),
-    POP("Pop", listOf(-100, 250, 500, 200, -150)),
-    CLASSICAL("Clásica", listOf(450, 200, -200, 300, 450)),
-    JAZZ("Jazz", listOf(350, 150, -150, 250, 400)),
-    ELECTRONIC("Electrónica", listOf(550, 350, 0, 250, 550)),
-    CUSTOM("Personalizado", listOf(0, 0, 0, 0, 0))
+    CUSTOM("Personalizado", listOf(0, 0, 0, 0, 0), 0),
+    BASS_BOOST("Aumento de graves", listOf(800, 500, 100, 0, 0), 750),
+    VOCAL_BOOST("Aumento de voz", listOf(-200, 100, 600, 450, 100), 0),
+    TREBLE_BOOST("Aumento de agudos", listOf(0, 0, 150, 550, 800), 0),
+    NORMAL("Normal", listOf(0, 0, 0, 0, 0), 0),
+    POP("Pop", listOf(-100, 250, 500, 200, -150), 150),
+    HIP_HOP("HipHop", listOf(650, 400, 0, 200, 350), 650),
+    ROCK("Rock", listOf(500, 300, -100, 300, 500), 300),
+    ELECTRONIC("Electrónica", listOf(600, 400, 50, 300, 550), 600),
+    HEAVY_METAL("Heavy metal", listOf(450, 150, 750, 300, 0), 350),
+    RNB("R&B", listOf(450, 550, 200, -100, 300), 400),
+    FOLK("Folk", listOf(300, 100, 0, 200, -100), 100),
+    DANCE("Baile", listOf(550, 100, 250, 450, 150), 500),
+    JAZZ("Jazz", listOf(350, 150, -150, 250, 400), 150),
+    CLASSICAL("Clásico", listOf(450, 200, -200, 300, 450), 0),
+    LATIN("Latín", listOf(450, 100, -100, 150, 450), 300)
 }
 
 data class EqualizerBand(
@@ -56,9 +68,16 @@ data class EqualizerBand(
     val formattedFrequency: String
         get() = if (centerFreqHz >= 1000) {
             val khz = centerFreqHz / 1000f
-            if (centerFreqHz % 1000 == 0) "${centerFreqHz / 1000} kHz" else "%.1f kHz".format(khz)
+            if (centerFreqHz % 1000 == 0) "${centerFreqHz / 1000} kHz" else String.format(Locale.US, "%.1f kHz", khz)
         } else {
             "$centerFreqHz Hz"
+        }
+
+    val shortFrequencyLabel: String
+        get() = when {
+            centerFreqHz >= 1000 && centerFreqHz % 1000 == 0 -> "${centerFreqHz / 1000}K"
+            centerFreqHz >= 1000 -> String.format(Locale.US, "%.1fK", centerFreqHz / 1000f)
+            else -> centerFreqHz.toString()
         }
 }
 

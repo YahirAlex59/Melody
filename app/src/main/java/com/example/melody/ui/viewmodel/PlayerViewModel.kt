@@ -729,6 +729,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         AudioEffectsManager.setBassBoostStrength(strength)
     }
 
+    fun resetEqualizer() {
+        AudioEffectsManager.reset()
+    }
+
     fun saveSongMetadata(songId: Long, title: String, artist: String, album: String) {
         viewModelScope.launch {
             repository.saveSongMetadataOverride(
