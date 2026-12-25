@@ -143,6 +143,26 @@ class PlayerControllerManager(private val context: Context) {
         }
     }
 
+    fun clearQueueExceptCurrent() {
+        val mediaController = controller ?: return
+        val count = mediaController.mediaItemCount
+        if (count <= 1) return
+        val currentIndex = mediaController.currentMediaItemIndex.coerceIn(0, count - 1)
+        if (currentIndex + 1 < count) {
+            mediaController.removeMediaItems(currentIndex + 1, count)
+        }
+        if (currentIndex > 0) {
+            mediaController.removeMediaItems(0, currentIndex)
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val mediaController = controller ?: return
+        val count = mediaController.mediaItemCount
+        if (fromIndex == toIndex || fromIndex !in 0 until count || toIndex !in 0 until count) return
+        mediaController.moveMediaItem(fromIndex, toIndex)
+    }
+
     fun toggleShuffle() {
         val mediaController = controller ?: return
         mediaController.shuffleModeEnabled = !mediaController.shuffleModeEnabled

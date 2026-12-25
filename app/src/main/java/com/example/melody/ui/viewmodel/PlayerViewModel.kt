@@ -99,10 +99,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow(
         PlayerUiState(
             hasPermission = checkAudioPermission(),
+            visualizerStyle = loadSavedVisualizerStyle(),
             songItemSize = loadSavedSongItemSize()
         )
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    private fun loadSavedVisualizerStyle(): VisualizerStyle {
+        val savedName = prefs.getString(KEY_VISUALIZER_STYLE, null)
+        return VisualizerStyle.entries.firstOrNull { it.name == savedName }
+            ?: VisualizerStyle.CIRCULAR_SPECTRUM
+    }
 
     private fun loadSavedSongItemSize(): SongItemSize {
         val savedName = prefs.getString(KEY_SONG_ITEM_SIZE, null)
@@ -596,6 +603,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         controllerManager.skipToQueueIndex(index)
     }
 
+    fun clearQueueExceptCurrent() {
+        controllerManager.clearQueueExceptCurrent()
+        syncPlayerState()
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val currentList = _uiState.value.currentQueue
+        if (fromIndex == toIndex || fromIndex !in currentList.indices || toIndex !in currentList.indices) return
+        val mutable = currentList.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        _uiState.update { it.copy(currentQueue = mutable) }
+        controllerManager.moveQueueItem(fromIndex, toIndex)
+    }
+
     fun togglePlayPause() {
         val controller = controllerManager.controller
         if (controller != null && controller.mediaItemCount == 0) {
@@ -652,6 +674,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setVisualizerStyle(style: VisualizerStyle) {
+        prefs.edit().putString(KEY_VISUALIZER_STYLE, style.name).apply()
         _uiState.update { it.copy(visualizerStyle = style) }
     }
 
@@ -900,6 +923,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     companion object {
         private const val PREFS_NAME = "melody_prefs"
+        private const val KEY_VISUALIZER_STYLE = "visualizer_style"
         private const val KEY_SONG_ITEM_SIZE = "song_item_size"
     }
 }

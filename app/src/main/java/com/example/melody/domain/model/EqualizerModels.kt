@@ -32,7 +32,8 @@ enum class VisualizerStyle(
     NONE("Desactivado", "Carátula tradicional sin espectro"),
     CIRCULAR_SPECTRUM("Espectro Circular", "Anillo dinámico de barras alrededor de la carátula"),
     BARS_SPECTRUM("Barras de Frecuencia", "Barras de espectro simétricas reactivas al ritmo"),
-    WAVEFORM("Onda", "Forma de onda animada sobre la carátula")
+    WAVEFORM("Onda", "Forma de onda animada sobre la carátula"),
+    VINYL("Vinilo / Tocadiscos", "Disco de vinilo giratorio con brazo sincronizado al progreso")
 }
 
 enum class EqualizerPreset(

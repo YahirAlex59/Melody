@@ -144,6 +144,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import com.example.melody.ui.player.listArtworkMemoryCacheKey
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -2154,6 +2157,7 @@ fun SongRowItem(
             cornerRadius = artworkCornerRadius,
             placeholderIconSize = artworkIconSize,
             equalizerBarSize = eqBarSize,
+            thumbnailSize = artworkSize,
             modifier = Modifier.size(artworkSize)
         )
 
@@ -2224,8 +2228,28 @@ fun SongArtwork(
     isPlaying: Boolean = false,
     cornerRadius: Dp = 8.dp,
     placeholderIconSize: Dp = 24.dp,
-    equalizerBarSize: Dp = 18.dp
+    equalizerBarSize: Dp = 18.dp,
+    equalizerBarColor: Color = LarkBlueAccent,
+    thumbnailSize: Dp = 60.dp
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val thumbnailPx = remember(density, thumbnailSize) {
+        with(density) { thumbnailSize.roundToPx() }.coerceAtLeast(64)
+    }
+    val imageRequest = remember(context, albumArtUri, thumbnailPx) {
+        if (albumArtUri.isNullOrBlank()) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(albumArtUri)
+                .size(thumbnailPx, thumbnailPx)
+                .precision(Precision.INEXACT)
+                .memoryCacheKey(listArtworkMemoryCacheKey(albumArtUri, thumbnailPx))
+                .build()
+        }
+    }
+
     Surface(
         modifier = modifier.clip(RoundedCornerShape(cornerRadius)),
         color = LarkSurfaceDark
@@ -2237,9 +2261,9 @@ fun SongArtwork(
                 tint = LarkTextSecondary.copy(alpha = 0.45f),
                 modifier = Modifier.size(placeholderIconSize)
             )
-            if (!albumArtUri.isNullOrBlank()) {
+            if (imageRequest != null) {
                 AsyncImage(
-                    model = albumArtUri,
+                    model = imageRequest,
                     contentDescription = "Carátula del álbum",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -2255,7 +2279,8 @@ fun SongArtwork(
                 ) {
                     EqualizerBarsOverlay(
                         isPlaying = isPlaying,
-                        size = equalizerBarSize
+                        size = equalizerBarSize,
+                        barColor = equalizerBarColor
                     )
                 }
             }
@@ -2266,7 +2291,8 @@ fun SongArtwork(
 @Composable
 private fun EqualizerBarsOverlay(
     isPlaying: Boolean,
-    size: Dp = 18.dp
+    size: Dp = 18.dp,
+    barColor: Color = LarkBlueAccent
 ) {
     val transition = rememberInfiniteTransition(label = "eq_bars")
     val bar1 by transition.animateFloat(
@@ -2312,7 +2338,7 @@ private fun EqualizerBarsOverlay(
                     .weight(1f)
                     .fillMaxHeight(fraction.coerceIn(0.2f, 1f))
                     .clip(RoundedCornerShape(2.dp))
-                    .background(LarkBlueAccent)
+                    .background(barColor)
             )
         }
     }

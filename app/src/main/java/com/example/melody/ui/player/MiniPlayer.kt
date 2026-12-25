@@ -127,16 +127,66 @@ internal fun miniPlayerMetricsFor(songItemSize: SongItemSize): MiniPlayerMetrics
 
 internal suspend fun extractMiniPlayerColor(
     context: Context,
+    songId: Long,
+    contentUri: String,
     albumArtUri: String?
 ): Color = withContext(Dispatchers.IO) {
-    if (albumArtUri.isNullOrBlank()) return@withContext DefaultMiniPlayerBackground
-    miniPlayerColorCache.get(albumArtUri)?.let { return@withContext it }
+    val cacheKey = "${songId}_${albumArtUri.orEmpty()}"
+    miniPlayerColorCache.get(cacheKey)?.let { return@withContext it }
 
+    val fromAlbumArt = decodeDownsampledBitmapFromUri(context, albumArtUri)
+    val extracted = if (fromAlbumArt != null) {
+        try {
+            computeDominantDarkColor(fromAlbumArt)
+        } finally {
+            fromAlbumArt.recycle()
+        }
+    } else {
+        when (val source = HighResArtworkLoader.loadForSong(context, songId, contentUri)) {
+            is HighResArtworkSource.EmbeddedBytes -> {
+                val bitmap = decodeDownsampledBitmapFromBytes(source.bytes)
+                if (bitmap != null) {
+                    try {
+                        computeDominantDarkColor(bitmap)
+                    } finally {
+                        bitmap.recycle()
+                    }
+                } else {
+                    DefaultMiniPlayerBackground
+                }
+            }
+
+            is HighResArtworkSource.LoadedBitmap -> {
+                val scaled = runCatching {
+                    Bitmap.createScaledBitmap(source.bitmap, 32, 32, false)
+                }.getOrNull()
+                if (scaled != null) {
+                    try {
+                        computeDominantDarkColor(scaled)
+                    } finally {
+                        // Nunca reciclar source.bitmap porque sigue cacheado en HighResArtworkLoader
+                        if (scaled !== source.bitmap) {
+                            scaled.recycle()
+                        }
+                    }
+                } else {
+                    DefaultMiniPlayerBackground
+                }
+            }
+
+            HighResArtworkSource.None -> DefaultMiniPlayerBackground
+        }
+    }
+
+    miniPlayerColorCache.put(cacheKey, extracted)
+    extracted
+}
+
+private fun decodeDownsampledBitmapFromUri(context: Context, albumArtUri: String?): Bitmap? {
+    if (albumArtUri.isNullOrBlank()) return null
     val resolver = context.contentResolver
-    val uri = runCatching { Uri.parse(albumArtUri) }.getOrNull()
-        ?: return@withContext DefaultMiniPlayerBackground
-
-    val extracted = try {
+    val uri = runCatching { Uri.parse(albumArtUri) }.getOrNull() ?: return null
+    return try {
         val boundsOptions = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
@@ -146,9 +196,7 @@ internal suspend fun extractMiniPlayerColor(
 
         val rawW = boundsOptions.outWidth
         val rawH = boundsOptions.outHeight
-        if (rawW <= 0 || rawH <= 0) {
-            return@withContext DefaultMiniPlayerBackground
-        }
+        if (rawW <= 0 || rawH <= 0) return null
 
         val targetSize = 32
         var sampleSize = 1
@@ -160,21 +208,40 @@ internal suspend fun extractMiniPlayerColor(
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        val bitmap = resolver.openInputStream(uri)?.use { stream ->
+        resolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOptions)
-        } ?: return@withContext DefaultMiniPlayerBackground
-
-        try {
-            computeDominantDarkColor(bitmap)
-        } finally {
-            bitmap.recycle()
         }
     } catch (_: Exception) {
-        DefaultMiniPlayerBackground
+        null
     }
+}
 
-    miniPlayerColorCache.put(albumArtUri, extracted)
-    extracted
+private fun decodeDownsampledBitmapFromBytes(bytes: ByteArray): Bitmap? {
+    if (bytes.isEmpty()) return null
+    return try {
+        val boundsOptions = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
+
+        val rawW = boundsOptions.outWidth
+        val rawH = boundsOptions.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+
+        val targetSize = 32
+        var sampleSize = 1
+        while (min(rawW / sampleSize, rawH / sampleSize) > targetSize * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+    } catch (_: Exception) {
+        null
+    }
 }
 
 private fun computeDominantDarkColor(bitmap: Bitmap): Color {
@@ -311,6 +378,7 @@ internal fun MiniPlayerControlsRow(
                     isPlaying = false,
                     cornerRadius = metrics.artworkCornerRadius,
                     placeholderIconSize = if (isLarge) 28.dp else 24.dp,
+                    thumbnailSize = metrics.artworkSize,
                     modifier = Modifier.size(metrics.artworkSize)
                 )
             } else {
@@ -429,9 +497,15 @@ fun MiniPlayer(
 
     val targetBgColor by produceState(
         initialValue = DefaultMiniPlayerBackground,
-        key1 = currentSong.albumArtUri
+        key1 = currentSong.id,
+        key2 = currentSong.albumArtUri
     ) {
-        value = extractMiniPlayerColor(context, currentSong.albumArtUri)
+        value = extractMiniPlayerColor(
+            context = context,
+            songId = currentSong.id,
+            contentUri = currentSong.contentUri,
+            albumArtUri = currentSong.albumArtUri
+        )
     }
 
     val animatedBgColor by animateColorAsState(

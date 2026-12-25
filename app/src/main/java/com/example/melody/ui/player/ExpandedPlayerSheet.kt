@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -51,8 +52,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -70,6 +73,8 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Celebration
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.ElectricBolt
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FastForward
@@ -81,6 +86,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Nightlife
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Piano
@@ -112,12 +118,15 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,12 +135,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -144,6 +158,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -153,8 +168,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.melody.domain.model.EqualizerPreset
 import com.example.melody.domain.model.EqualizerUiState
 import com.example.melody.domain.model.LyricLine
@@ -182,9 +200,13 @@ import kotlin.math.sin
 
 private enum class ExpandedPlayerViewMode {
     ARTWORK,
-    LYRICS,
-    QUEUE
+    LYRICS
 }
+
+private data class QueueRowEntry(
+    val stableKey: String,
+    val song: Song
+)
 
 @Immutable
 private data class ArtworkRect(
@@ -221,6 +243,8 @@ fun ExpandablePlayerContainer(
     onSkipPrevious: () -> Unit,
     onToggleFavorite: (Long) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
+    onClearQueueExceptCurrent: () -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
     onSetSleepTimer: (SleepTimerOption) -> Unit,
     onSetVisualizerStyle: (VisualizerStyle) -> Unit,
@@ -243,6 +267,7 @@ fun ExpandablePlayerContainer(
 
     val expandProgress = remember { Animatable(0f) }
     val eqProgress = remember { Animatable(0f) }
+    val queueProgress = remember { Animatable(0f) }
     var viewMode by remember { mutableStateOf(ExpandedPlayerViewMode.ARTWORK) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragPosition by remember { mutableFloatStateOf(0f) }
@@ -264,6 +289,34 @@ fun ExpandablePlayerContainer(
     var isNestedDragging by remember { mutableStateOf(false) }
     var rootExpandedOrigin by remember { mutableStateOf(Offset.Zero) }
     var measuredExpandedArtRect by remember { mutableStateOf<ArtworkRect?>(null) }
+    var measuredVinylStageRect by remember { mutableStateOf<ArtworkRect?>(null) }
+
+    // Rotación continua compartida entre el vinilo (CAPA 1) y la etiqueta circular central (CAPA 3).
+    // Al pausar, el LaunchedEffect termina sin resetear el ángulo para reanudar sin saltos.
+    var vinylRotationDegrees by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(
+        uiState.isPlaying,
+        uiState.playbackSpeed,
+        uiState.visualizerStyle,
+        currentSong.id
+    ) {
+        if (uiState.visualizerStyle != VisualizerStyle.VINYL || !uiState.isPlaying) {
+            return@LaunchedEffect
+        }
+        var lastFrameNanos = 0L
+        val baseDegreesPerSecond = 28f
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val deltaSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f)
+                        .coerceIn(0f, 0.1f)
+                    vinylRotationDegrees =
+                        (vinylRotationDegrees + deltaSec * baseDegreesPerSecond * uiState.playbackSpeed) % 360f
+                }
+                lastFrameNanos = frameNanos
+            }
+        }
+    }
 
     val currentOnSkipNext by rememberUpdatedState(onSkipNext)
     val currentOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
@@ -271,9 +324,28 @@ fun ExpandablePlayerContainer(
     // Color dinámico compartido entre Mini-Reproductor (0f) y Reproductor Expandido (1f)
     val targetBgColor by produceState(
         initialValue = DefaultMiniPlayerBackground,
-        key1 = currentSong.albumArtUri
+        key1 = currentSong.id,
+        key2 = currentSong.albumArtUri
     ) {
-        value = extractMiniPlayerColor(context, currentSong.albumArtUri)
+        value = extractMiniPlayerColor(
+            context = context,
+            songId = currentSong.id,
+            contentUri = currentSong.contentUri,
+            albumArtUri = currentSong.albumArtUri
+        )
+    }
+
+    // Carga bajo demanda de carátula embebida / alta resolución para la canción activa
+    val highResArtwork by produceState<HighResArtworkSource?>(
+        initialValue = HighResArtworkLoader.peekCached(currentSong.id),
+        key1 = currentSong.id,
+        key2 = currentSong.contentUri
+    ) {
+        value = HighResArtworkLoader.loadForSong(
+            context = context,
+            songId = currentSong.id,
+            contentUri = currentSong.contentUri
+        )
     }
     val animatedBgColor by animateColorAsState(
         targetValue = targetBgColor,
@@ -327,6 +399,9 @@ fun ExpandablePlayerContainer(
 
     fun animateEqTo(target: Float) {
         coroutineScope.launch {
+            if (target > 0.5f && queueProgress.value > 0f) {
+                queueProgress.snapTo(0f)
+            }
             eqProgress.animateTo(
                 targetValue = target.coerceIn(0f, 1f),
                 animationSpec = spring(
@@ -346,6 +421,30 @@ fun ExpandablePlayerContainer(
         animateEqTo(if (shouldKeepOpen) 1f else 0f)
     }
 
+    fun animateQueueTo(target: Float) {
+        coroutineScope.launch {
+            if (target > 0.5f && eqProgress.value > 0f) {
+                eqProgress.snapTo(0f)
+            }
+            queueProgress.animateTo(
+                targetValue = target.coerceIn(0f, 1f),
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 380f
+                )
+            )
+        }
+    }
+
+    fun settleQueueAfterDrag(velocityY: Float) {
+        val shouldKeepOpen = when {
+            velocityY > 550f -> false
+            velocityY < -550f -> true
+            else -> queueProgress.value > 0.65f
+        }
+        animateQueueTo(if (shouldKeepOpen) 1f else 0f)
+    }
+
     LaunchedEffect(expandProgress.value, expandProgress.isRunning) {
         if (expandProgress.value <= 0.001f && !expandProgress.isRunning) {
             if (viewMode != ExpandedPlayerViewMode.ARTWORK) {
@@ -354,11 +453,15 @@ fun ExpandablePlayerContainer(
             if (eqProgress.value > 0f) {
                 eqProgress.snapTo(0f)
             }
+            if (queueProgress.value > 0f) {
+                queueProgress.snapTo(0f)
+            }
         }
     }
 
     BackHandler(enabled = expandProgress.value > 0.5f) {
         when {
+            queueProgress.value > 0.35f -> animateQueueTo(0f)
             eqProgress.value > 0.35f -> animateEqTo(0f)
             viewMode != ExpandedPlayerViewMode.ARTWORK -> viewMode = ExpandedPlayerViewMode.ARTWORK
             else -> animateToState(0f)
@@ -375,6 +478,13 @@ fun ExpandablePlayerContainer(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxHeightDp = maxHeight
         val maxWidthDp = maxWidth
+        val expandedArtworkDecodePx = remember(maxWidthDp, density) {
+            with(density) { (maxWidthDp - 48.dp).coerceAtLeast(256.dp).roundToPx() }
+                .coerceIn(512, 1200)
+        }
+        val listThumbnailPx = remember(miniMetrics.artworkSize, density) {
+            with(density) { miniMetrics.artworkSize.roundToPx() }.coerceAtLeast(64)
+        }
         val totalTravelPx = with(density) {
             (maxHeightDp - collapsedHeightDp).coerceAtLeast(1.dp).toPx()
         }
@@ -385,16 +495,27 @@ fun ExpandablePlayerContainer(
         } else {
             0f
         }
-        val mainControlsAlpha = (1f - eqP * 2.2f).coerceIn(0f, 1f)
+        val queueP = if (viewMode == ExpandedPlayerViewMode.ARTWORK) {
+            queueProgress.value.coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val subPanelP = maxOf(eqP, queueP)
+        val mainControlsAlpha = (1f - subPanelP * 2.2f).coerceIn(0f, 1f)
         val eqHeaderAlpha = ((eqP - 0.3f) / 0.7f).coerceIn(0f, 1f)
+        val queueHeaderAlpha = ((queueP - 0.3f) / 0.7f).coerceIn(0f, 1f)
         val currentHeightDp = lerpDp(collapsedHeightDp, maxHeightDp, progress)
         val topCornerRadiusDp = lerpDp(20.dp, 0.dp, progress)
         val miniAlpha = (1f - progress * 2.4f).coerceIn(0f, 1f)
         val expandedAlpha = ((progress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+        val vinylRevealAlpha = ((progress - 0.55f) / 0.45f).coerceIn(0f, 1f) * (1f - subPanelP)
 
         val playerNestedScrollConnection = remember(totalTravelPx) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (eqProgress.value > 0.01f || queueProgress.value > 0.01f) {
+                        return Offset.Zero
+                    }
                     if (source != NestedScrollSource.UserInput) return Offset.Zero
                     if (isNestedDragging || (expandProgress.value < 0.999f && !expandProgress.isRunning)) {
                         val deltaProgress = -available.y / totalTravelPx
@@ -414,6 +535,9 @@ fun ExpandablePlayerContainer(
                     available: Offset,
                     source: NestedScrollSource
                 ): Offset {
+                    if (eqProgress.value > 0.01f || queueProgress.value > 0.01f) {
+                        return Offset.Zero
+                    }
                     if (source != NestedScrollSource.UserInput) return Offset.Zero
                     if (available.y > 0f) {
                         val next = (expandProgress.value - available.y / totalTravelPx).coerceIn(0f, 1f)
@@ -427,6 +551,9 @@ fun ExpandablePlayerContainer(
                 }
 
                 override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (eqProgress.value > 0.01f || queueProgress.value > 0.01f) {
+                        return Velocity.Zero
+                    }
                     if (isNestedDragging || expandProgress.value < 0.999f) {
                         isNestedDragging = false
                         settleAfterVerticalDrag(velocityY = available.y, isExpandingFromMini = false)
@@ -436,6 +563,9 @@ fun ExpandablePlayerContainer(
                 }
 
                 override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if (eqProgress.value > 0.01f || queueProgress.value > 0.01f) {
+                        return Velocity.Zero
+                    }
                     if (isNestedDragging || expandProgress.value < 0.999f) {
                         isNestedDragging = false
                         settleAfterVerticalDrag(velocityY = available.y, isExpandingFromMini = false)
@@ -576,7 +706,7 @@ fun ExpandablePlayerContainer(
                                             .statusBarsPadding()
                                             .navigationBarsPadding()
                                             .graphicsLayer { alpha = mainControlsAlpha }
-                                            .then(if (eqP <= 0.05f) collapseDragModifier else Modifier),
+                                            .then(if (subPanelP <= 0.05f) collapseDragModifier else Modifier),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Spacer(modifier = Modifier.height(20.dp))
@@ -596,12 +726,18 @@ fun ExpandablePlayerContainer(
                                                 currentPositionMs = effectivePosition,
                                                 playbackSpeed = uiState.playbackSpeed,
                                                 equalizerState = uiState.equalizerState,
+                                                vinylBaseColor = animatedBgColor,
+                                                vinylRotationDegrees = vinylRotationDegrees,
+                                                vinylRevealAlpha = vinylRevealAlpha,
                                                 rootExpandedOrigin = rootExpandedOrigin,
+                                                onStageRectChanged = { rect ->
+                                                    measuredVinylStageRect = rect
+                                                },
                                                 onArtworkRectChanged = { rect ->
                                                     measuredExpandedArtRect = rect
                                                 },
                                                 onArtworkClick = {
-                                                    if (eqP <= 0.05f &&
+                                                    if (subPanelP <= 0.05f &&
                                                         (uiState.currentLyrics.isNotEmpty() || currentSong.hasLyrics)
                                                     ) {
                                                         viewMode = ExpandedPlayerViewMode.LYRICS
@@ -792,7 +928,7 @@ fun ExpandablePlayerContainer(
                                             )
 
                                             IconButton(
-                                                onClick = { viewMode = ExpandedPlayerViewMode.QUEUE }
+                                                onClick = { animateQueueTo(1f) }
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -896,25 +1032,142 @@ fun ExpandablePlayerContainer(
                                             )
                                         }
                                     }
-                                }
-                            }
 
-                            ExpandedPlayerViewMode.QUEUE -> {
-                                QueueSubView(
-                                    currentSong = currentSong,
-                                    queue = uiState.currentQueue,
-                                    isPlaying = uiState.isPlaying,
-                                    shuffleModeEnabled = uiState.shuffleModeEnabled,
-                                    repeatMode = uiState.repeatMode,
-                                    progress = (effectivePosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f),
-                                    collapseDragModifier = collapseDragModifier,
-                                    onBackToArtwork = { viewMode = ExpandedPlayerViewMode.ARTWORK },
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onSelectQueueIndex = onSelectQueueIndex,
-                                    onSetRepeatOne = onSetPlaybackModeRepeatOne,
-                                    onSetRepeatAll = onSetPlaybackModeRepeatAll,
-                                    onSetShuffle = onSetPlaybackModeShuffle
-                                )
+                                    // Mini-cabecera y Panel deslizante de Fila (Cola de reproducción) con Morph
+                                    if (queueP > 0.005f) {
+                                        val queueSheetHeightDp = (maxHeightDp - statusBarTopDp - 78.dp).coerceAtLeast(240.dp)
+                                        val queueSheetHeightPx = with(density) { queueSheetHeightDp.toPx() }
+                                        val queueTrackProgress = (effectivePosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+                                        val queueActivePillColor = lerpColor(animatedBgColor, Color(0xFFF6F2EA), 0.78f)
+
+                                        val queueDragDismissModifier = Modifier.pointerInput(queueSheetHeightPx) {
+                                            val tracker = VelocityTracker()
+                                            detectVerticalDragGestures(
+                                                onDragStart = {
+                                                    tracker.resetTracking()
+                                                },
+                                                onDragCancel = {
+                                                    settleQueueAfterDrag(velocityY = 0f)
+                                                },
+                                                onDragEnd = {
+                                                    settleQueueAfterDrag(velocityY = tracker.calculateVelocity().y)
+                                                },
+                                                onVerticalDrag = { change, dragAmount ->
+                                                    tracker.addPosition(change.uptimeMillis, change.position)
+                                                    change.consume()
+                                                    val next = (queueProgress.value - dragAmount / queueSheetHeightPx)
+                                                        .coerceIn(0f, 1f)
+                                                    coroutineScope.launch {
+                                                        queueProgress.snapTo(next)
+                                                    }
+                                                }
+                                            )
+                                        }
+
+                                        // Mini-cabecera superior de Fila (espacio 52.dp reservado para carátula Morph;
+                                        // línea fina de progreso alineada únicamente debajo del texto a la derecha)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .align(Alignment.TopCenter)
+                                                .statusBarsPadding()
+                                                .height(76.dp)
+                                                .graphicsLayer { alpha = queueHeaderAlpha }
+                                                .then(queueDragDismissModifier)
+                                                .clickable { animateQueueTo(0f) }
+                                                .padding(start = 18.dp, end = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Spacer(modifier = Modifier.size(52.dp))
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = currentSong.title,
+                                                            style = MaterialTheme.typography.bodyLarge,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = Color.White,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = currentSong.artist,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = Color.White.copy(alpha = 0.72f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    IconButton(onClick = onTogglePlayPause) {
+                                                        Icon(
+                                                            imageVector = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                            contentDescription = if (uiState.isPlaying) "Pausar" else "Reproducir",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(30.dp)
+                                                        )
+                                                    }
+                                                }
+
+                                                Spacer(modifier = Modifier.height(4.dp))
+
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(end = 6.dp)
+                                                        .height(2.dp)
+                                                        .clip(RoundedCornerShape(1.dp))
+                                                        .background(Color.White.copy(alpha = 0.16f))
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth(queueTrackProgress)
+                                                            .height(2.dp)
+                                                            .clip(RoundedCornerShape(1.dp))
+                                                            .background(Color.White)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // Panel de Fila deslizándose desde abajo (ancho completo, sin márgenes laterales)
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(queueSheetHeightDp)
+                                                .align(Alignment.BottomCenter)
+                                                .graphicsLayer {
+                                                    translationY = lerp(queueSheetHeightPx, 0f, queueP)
+                                                },
+                                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                                            color = eqPanelColor,
+                                            shadowElevation = 10.dp
+                                        ) {
+                                            QueuePanelView(
+                                                currentSong = currentSong,
+                                                queue = uiState.currentQueue,
+                                                isPlaying = uiState.isPlaying,
+                                                shuffleModeEnabled = uiState.shuffleModeEnabled,
+                                                repeatMode = uiState.repeatMode,
+                                                activePillColor = queueActivePillColor,
+                                                dragDismissModifier = queueDragDismissModifier,
+                                                onDismiss = { animateQueueTo(0f) },
+                                                onSelectQueueIndex = onSelectQueueIndex,
+                                                onClearQueueExceptCurrent = onClearQueueExceptCurrent,
+                                                onMoveQueueItem = onMoveQueueItem,
+                                                onSetRepeatOne = onSetPlaybackModeRepeatOne,
+                                                onSetRepeatAll = onSetPlaybackModeRepeatAll,
+                                                onSetShuffle = onSetPlaybackModeShuffle,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .navigationBarsPadding()
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             ExpandedPlayerViewMode.LYRICS -> {
@@ -1071,6 +1324,7 @@ fun ExpandablePlayerContainer(
                 )
 
                 val showSharedAtExpanded = viewMode == ExpandedPlayerViewMode.ARTWORK
+                val isVinylStyle = uiState.visualizerStyle == VisualizerStyle.VINYL
                 val artProgress = if (showSharedAtExpanded) progress else 0f
                 val artAlpha = if (showSharedAtExpanded) 1f else miniAlpha
 
@@ -1078,29 +1332,38 @@ fun ExpandablePlayerContainer(
                     val baseX = lerp(collapsedXPx, targetRect.xPx, artProgress)
                     val baseY = lerp(collapsedYPx, targetRect.yPx, artProgress)
                     val baseSizePx = lerp(collapsedSizePx, targetRect.sizePx, artProgress)
-                    val baseTargetCornerPx = if (uiState.visualizerStyle == VisualizerStyle.CIRCULAR_SPECTRUM) {
+                    val baseTargetCornerPx = if (
+                        uiState.visualizerStyle == VisualizerStyle.CIRCULAR_SPECTRUM || isVinylStyle
+                    ) {
                         targetRect.sizePx / 2f
                     } else {
                         with(density) { 16.dp.toPx() }
                     }
                     val baseCornerPx = lerp(collapsedCornerPx, baseTargetCornerPx, artProgress)
 
-                    // Destino de la carátula en la mini-cabecera del Ecualizador (eqProgress = 1f)
+                    // Destino de la carátula en la mini-cabecera de Ecualizador (48.dp) o Fila (52.dp)
+                    val targetHeaderSizeDp = if (queueP >= eqP) 52.dp else 48.dp
                     val eqArtXPx = with(density) { 18.dp.toPx() }
                     val eqArtYPx = with(density) { (statusBarTopDp + 12.dp).toPx() }
-                    val eqArtSizePx = with(density) { 48.dp.toPx() }
+                    val eqArtSizePx = with(density) { targetHeaderSizeDp.toPx() }
                     val eqArtCornerPx = with(density) { 10.dp.toPx() }
 
-                    val curX = lerp(baseX, eqArtXPx, eqP)
-                    val curY = lerp(baseY, eqArtYPx, eqP)
-                    val curSizePx = lerp(baseSizePx, eqArtSizePx, eqP)
+                    val curX = lerp(baseX, eqArtXPx, subPanelP)
+                    val curY = lerp(baseY, eqArtYPx, subPanelP)
+                    val curSizePx = lerp(baseSizePx, eqArtSizePx, subPanelP)
                     val curSizeDp = with(density) { curSizePx.toDp() }
-                    val curCornerDp = with(density) { lerp(baseCornerPx, eqArtCornerPx, eqP).toDp() }
+                    val curCornerDp = with(density) { lerp(baseCornerPx, eqArtCornerPx, subPanelP).toDp() }
                     val artworkShape = RoundedCornerShape(curCornerDp)
 
                     val swipeTranslationX = animatedHorizontalDragOffset
                         .coerceIn(-maxVisualOffsetPx, maxVisualOffsetPx) * (1f - artProgress)
-                    val effectAlpha = expandedAlpha * (1f - eqP)
+                    val effectAlpha = expandedAlpha * (1f - subPanelP)
+                    val shortestVinylAngle = ((vinylRotationDegrees % 360f) + 540f) % 360f - 180f
+                    val artRotationZ = if (showSharedAtExpanded && isVinylStyle) {
+                        shortestVinylAngle * artProgress * (1f - subPanelP)
+                    } else {
+                        0f
+                    }
 
                     Box(
                         modifier = Modifier
@@ -1111,37 +1374,58 @@ fun ExpandablePlayerContainer(
                                 )
                             }
                             .size(curSizeDp)
-                            .graphicsLayer { alpha = artAlpha }
+                            .graphicsLayer {
+                                alpha = artAlpha
+                                rotationZ = artRotationZ
+                            }
                             .clip(artworkShape)
                             .background(LarkSurfaceDark)
                             .then(
-                                if (showSharedAtExpanded &&
-                                    uiState.visualizerStyle == VisualizerStyle.CIRCULAR_SPECTRUM &&
-                                    effectAlpha > 0.01f
-                                ) {
-                                    Modifier.border(
-                                        width = 2.dp,
-                                        color = LarkBlueAccent.copy(alpha = 0.6f * effectAlpha),
-                                        shape = artworkShape
-                                    )
-                                } else {
-                                    Modifier
+                                when {
+                                    showSharedAtExpanded &&
+                                        uiState.visualizerStyle == VisualizerStyle.CIRCULAR_SPECTRUM &&
+                                        effectAlpha > 0.01f -> {
+                                        Modifier.border(
+                                            width = 2.dp,
+                                            color = LarkBlueAccent.copy(alpha = 0.6f * effectAlpha),
+                                            shape = artworkShape
+                                        )
+                                    }
+
+                                    showSharedAtExpanded && isVinylStyle && vinylRevealAlpha > 0.01f -> {
+                                        Modifier.border(
+                                            width = 2.5.dp,
+                                            color = Color.Black.copy(alpha = 0.38f * vinylRevealAlpha),
+                                            shape = artworkShape
+                                        )
+                                    }
+
+                                    else -> Modifier
                                 }
                             )
                             .then(
-                                if (showSharedAtExpanded && progress > 0.9f && eqP <= 0.05f &&
+                                if (showSharedAtExpanded && progress > 0.9f && subPanelP <= 0.05f &&
                                     (uiState.currentLyrics.isNotEmpty() || currentSong.hasLyrics)
                                 ) {
                                     Modifier.clickable { viewMode = ExpandedPlayerViewMode.LYRICS }
-                                } else if (showSharedAtExpanded && eqP > 0.85f) {
-                                    Modifier.clickable { animateEqTo(0f) }
+                                } else if (showSharedAtExpanded && subPanelP > 0.85f) {
+                                    Modifier.clickable {
+                                        if (queueP > 0.85f) {
+                                            animateQueueTo(0f)
+                                        } else {
+                                            animateEqTo(0f)
+                                        }
+                                    }
                                 } else {
                                     Modifier
                                 }
                             )
                     ) {
                         ArtworkContent(
-                            albumArtUri = currentSong.albumArtUri,
+                            song = currentSong,
+                            highResSource = highResArtwork,
+                            targetPx = expandedArtworkDecodePx,
+                            listThumbnailPx = listThumbnailPx,
                             iconSizeFraction = 0.42f
                         )
 
@@ -1161,6 +1445,30 @@ fun ExpandablePlayerContainer(
                             )
                         }
                     }
+                }
+
+                // CAPA 4: Brazo del tocadiscos por encima del disco y del borde de la etiqueta central
+                if (showSharedAtExpanded && isVinylStyle && vinylRevealAlpha > 0.01f) {
+                    val stageRect = measuredVinylStageRect ?: ArtworkRect(
+                        xPx = fallbackTargetXPx,
+                        yPx = fallbackTargetYPx,
+                        sizePx = fallbackTargetSizePx
+                    )
+                    val stageSizeDp = with(density) { stageRect.sizePx.toDp() }
+                    VinylTonearmOverlay(
+                        isPlaying = uiState.isPlaying,
+                        currentPositionMs = effectivePosition,
+                        durationMs = totalDuration,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = stageRect.xPx.roundToInt(),
+                                    y = stageRect.yPx.roundToInt()
+                                )
+                            }
+                            .size(stageSizeDp)
+                            .graphicsLayer { alpha = vinylRevealAlpha }
+                    )
                 }
             }
         }
@@ -1580,111 +1888,74 @@ private fun SubViewSimpleHeader(
 }
 
 /**
- * Vista de Fila (Cola de reproducción) estilo Lark Player:
- * mini-cabecera superior con progreso + lista central + 3 píldoras de modo abajo.
+ * Panel deslizante de Fila (Cola de reproducción) estilo Lark Player y MotionEq:
+ * cabecera con chevron + título + ubicar/limpiar, filas limpias reordenables y 3 píldoras simétricas solo con iconos.
  */
 @Composable
-private fun QueueSubView(
+private fun QueuePanelView(
     currentSong: Song,
     queue: List<Song>,
     isPlaying: Boolean,
     shuffleModeEnabled: Boolean,
     repeatMode: Int,
-    progress: Float,
-    collapseDragModifier: Modifier,
-    onBackToArtwork: () -> Unit,
-    onTogglePlayPause: () -> Unit,
+    activePillColor: Color,
+    dragDismissModifier: Modifier,
+    onDismiss: () -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
+    onClearQueueExceptCurrent: () -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
     onSetRepeatOne: () -> Unit,
     onSetRepeatAll: () -> Unit,
-    onSetShuffle: () -> Unit
+    onSetShuffle: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isRepeatOneActive = !shuffleModeEnabled && repeatMode == Player.REPEAT_MODE_ONE
     val isRepeatAllActive = !shuffleModeEnabled && repeatMode != Player.REPEAT_MODE_ONE
     val isShuffleActive = shuffleModeEnabled
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        // Mini-cabecera superior con canción actual + línea delgada de progreso
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(collapseDragModifier)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onBackToArtwork)
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SongArtwork(
-                    albumArtUri = currentSong.albumArtUri,
-                    cornerRadius = 8.dp,
-                    modifier = Modifier.size(44.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = currentSong.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = currentSong.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.68f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = onTogglePlayPause) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-            }
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val hapticFeedback = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val rowHeightPx = remember(density) { with(density) { 64.dp.toPx() } }
 
-            // Línea delgada de progreso
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(Color.White.copy(alpha = 0.14f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress.coerceIn(0f, 1f))
-                        .height(2.dp)
-                        .background(Color.White)
-                )
-            }
+    // Claves estables por instancia para que el arrastre de reordenamiento no cancele pointerInput
+    val displayedQueue = remember { mutableStateListOf<QueueRowEntry>() }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var draggingIndex by remember { mutableIntStateOf(-1) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    val currentOnMoveQueueItem by rememberUpdatedState(onMoveQueueItem)
+
+    LaunchedEffect(queue, draggingKey) {
+        if (draggingKey != null) return@LaunchedEffect
+        val seenCounts = HashMap<Long, Int>()
+        val rebuilt = queue.map { song ->
+            val occurrence = seenCounts.getOrDefault(song.id, 0)
+            seenCounts[song.id] = occurrence + 1
+            QueueRowEntry(
+                stableKey = "${song.id}_$occurrence",
+                song = song
+            )
         }
+        displayedQueue.clear()
+        displayedQueue.addAll(rebuilt)
+    }
 
-        // Panel central con indicador de cierre hacia abajo, título "Fila" y lista
+    val currentSongIndex = displayedQueue.indexOfFirst { it.song.id == currentSong.id }
+
+    Column(modifier = modifier) {
+        // Cabecera arrastrable (solo aquí aplica dragDismissModifier para no interferir con el scroll)
         Column(
             modifier = Modifier
-                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color.Black.copy(alpha = 0.24f))
+                .then(dragDismissModifier)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onBackToArtwork)
-                    .padding(top = 6.dp),
+                    .clickable(onClick = onDismiss)
+                    .padding(top = 8.dp, bottom = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1698,115 +1969,215 @@ private fun QueueSubView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(start = 20.dp, end = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Fila",
-                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = "${queue.size} pistas",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.65f)
-                )
-            }
 
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                itemsIndexed(
-                    items = queue,
-                    key = { index, song -> "${song.id}_$index" }
-                ) { index, song ->
-                    val isCurrent = song.id == currentSong.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (isCurrent) Color.White.copy(alpha = 0.14f) else Color.Transparent
-                            )
-                            .clickable { onSelectQueueIndex(index) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SongArtwork(
-                            albumArtUri = song.albumArtUri,
-                            showEqualizerOverlay = isCurrent,
-                            isPlaying = isPlaying && isCurrent,
-                            cornerRadius = 8.dp,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = song.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isCurrent) LarkBlueAccent else Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = song.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.68f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                IconButton(
+                    onClick = {
+                        if (currentSongIndex >= 0) {
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(currentSongIndex)
+                            }
                         }
-                        if (isCurrent) {
-                            Icon(
-                                imageVector = Icons.Default.Equalizer,
-                                contentDescription = null,
-                                tint = LarkBlueAccent,
-                                modifier = Modifier.size(20.dp)
-                            )
+                    },
+                    enabled = currentSongIndex >= 0
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = "Ubicar canción actual",
+                        tint = if (currentSongIndex >= 0) {
+                            Color.White.copy(alpha = 0.85f)
                         } else {
-                            Text(
-                                text = song.formattedDuration,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.58f)
-                            )
+                            Color.White.copy(alpha = 0.30f)
+                        },
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onClearQueueExceptCurrent,
+                    enabled = displayedQueue.size > 1
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CleaningServices,
+                        contentDescription = "Limpiar cola",
+                        tint = if (displayedQueue.size > 1) {
+                            Color.White.copy(alpha = 0.85f)
+                        } else {
+                            Color.White.copy(alpha = 0.30f)
+                        },
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+
+        // Lista limpia de canciones en la cola con reordenamiento desde el asa derecha
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp)
+        ) {
+            itemsIndexed(
+                items = displayedQueue,
+                key = { _, entry -> entry.stableKey }
+            ) { index, entry ->
+                val song = entry.song
+                val isCurrent = song.id == currentSong.id
+                val isDragged = draggingKey == entry.stableKey
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(if (isDragged) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDragged) dragOffsetY else 0f
+                            alpha = if (isDragged) 0.94f else 1f
                         }
+                        .background(
+                            if (isDragged) Color.White.copy(alpha = 0.08f) else Color.Transparent
+                        )
+                        .clickable { onSelectQueueIndex(index) }
+                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SongArtwork(
+                        albumArtUri = song.albumArtUri,
+                        showEqualizerOverlay = isCurrent,
+                        isPlaying = isPlaying && isCurrent,
+                        cornerRadius = 8.dp,
+                        equalizerBarColor = Color.White,
+                        thumbnailSize = 48.dp,
+                        modifier = Modifier.size(48.dp)
+                    )
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = song.title,
+                            fontSize = 15.sp,
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${song.artist} - ${song.album}",
+                            fontSize = 12.5.sp,
+                            color = Color.White.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pointerInput(entry.stableKey, rowHeightPx) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        val startIdx = displayedQueue.indexOfFirst { it.stableKey == entry.stableKey }
+                                        if (startIdx >= 0) {
+                                            draggingKey = entry.stableKey
+                                            draggingIndex = startIdx
+                                            dragOffsetY = 0f
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        draggingKey = null
+                                        draggingIndex = -1
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragEnd = {
+                                        draggingKey = null
+                                        draggingIndex = -1
+                                        dragOffsetY = 0f
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (draggingKey != entry.stableKey || draggingIndex < 0) {
+                                            return@detectVerticalDragGestures
+                                        }
+                                        dragOffsetY += dragAmount
+
+                                        while (dragOffsetY > rowHeightPx * 0.6f && draggingIndex < displayedQueue.lastIndex) {
+                                            val from = draggingIndex
+                                            val to = from + 1
+                                            val moved = displayedQueue.removeAt(from)
+                                            displayedQueue.add(to, moved)
+                                            draggingIndex = to
+                                            dragOffsetY -= rowHeightPx
+                                            currentOnMoveQueueItem(from, to)
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+
+                                        while (dragOffsetY < -rowHeightPx * 0.6f && draggingIndex > 0) {
+                                            val from = draggingIndex
+                                            val to = from - 1
+                                            val moved = displayedQueue.removeAt(from)
+                                            displayedQueue.add(to, moved)
+                                            draggingIndex = to
+                                            dragOffsetY += rowHeightPx
+                                            currentOnMoveQueueItem(from, to)
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragHandle,
+                            contentDescription = "Reordenar canción",
+                            tint = Color.White.copy(alpha = if (isDragged) 0.85f else 0.45f),
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
         }
 
-        // 3 botones píldora horizontales de modo de reproducción anclados abajo
+        // Barra inferior de 3 píldoras simétricas solo con iconos
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             QueueModePillButton(
                 icon = Icons.Rounded.RepeatOne,
-                label = "Repetir una",
+                contentDescription = "Repetir una",
                 active = isRepeatOneActive,
+                activeContainerColor = activePillColor,
                 onClick = onSetRepeatOne,
                 modifier = Modifier.weight(1f)
             )
             QueueModePillButton(
                 icon = Icons.Rounded.Repeat,
-                label = "Repetir todo",
+                contentDescription = "Repetir todo",
                 active = isRepeatAllActive,
+                activeContainerColor = activePillColor,
                 onClick = onSetRepeatAll,
                 modifier = Modifier.weight(1f)
             )
             QueueModePillButton(
                 icon = Icons.Rounded.Shuffle,
-                label = "Aleatorio",
+                contentDescription = "Aleatorio",
                 active = isShuffleActive,
+                activeContainerColor = activePillColor,
                 onClick = onSetShuffle,
                 modifier = Modifier.weight(1f)
             )
@@ -1817,38 +2188,28 @@ private fun QueueSubView(
 @Composable
 private fun QueueModePillButton(
     icon: ImageVector,
-    label: String,
+    contentDescription: String,
     active: Boolean,
+    activeContainerColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val containerColor = if (active) Color.White else Color.White.copy(alpha = 0.12f)
-    val contentColor = if (active) Color(0xFF0E171E) else Color.White.copy(alpha = 0.88f)
+    val containerColor = if (active) activeContainerColor else Color.White.copy(alpha = 0.08f)
+    val iconTint = if (active) Color(0xFF141C22) else Color.White.copy(alpha = 0.85f)
 
-    Row(
+    Box(
         modifier = modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(21.dp))
+            .height(44.dp)
+            .clip(RoundedCornerShape(50))
             .background(containerColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
-            tint = contentColor,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-            text = label,
-            fontSize = 11.5.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(22.dp)
         )
     }
 }
@@ -1911,11 +2272,29 @@ private fun VisualizerArtworkStage(
     currentPositionMs: Long,
     playbackSpeed: Float,
     equalizerState: EqualizerUiState,
+    vinylBaseColor: Color,
+    vinylRotationDegrees: Float,
+    vinylRevealAlpha: Float,
     rootExpandedOrigin: Offset,
+    onStageRectChanged: (ArtworkRect) -> Unit,
     onArtworkRectChanged: (ArtworkRect) -> Unit,
     onArtworkClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val reportStageRect: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit = { coords ->
+        val sizePx = min(coords.size.width, coords.size.height).toFloat()
+        if (sizePx > 0f) {
+            val topLeft = coords.positionInRoot() - rootExpandedOrigin
+            onStageRectChanged(
+                ArtworkRect(
+                    xPx = topLeft.x + (coords.size.width - sizePx) / 2f,
+                    yPx = topLeft.y + (coords.size.height - sizePx) / 2f,
+                    sizePx = sizePx
+                )
+            )
+        }
+    }
+
     val reportRect: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit = { coords ->
         val sizePx = min(coords.size.width, coords.size.height).toFloat()
         if (sizePx > 0f) {
@@ -1931,7 +2310,7 @@ private fun VisualizerArtworkStage(
     }
 
     Box(
-        modifier = modifier,
+        modifier = modifier.onGloballyPositioned(reportStageRect),
         contentAlignment = Alignment.Center
     ) {
         if (visualizerStyle == VisualizerStyle.NONE) {
@@ -2091,6 +2470,311 @@ private fun VisualizerArtworkStage(
                         .clickable(onClick = onArtworkClick)
                 )
             }
+
+            VisualizerStyle.VINYL -> {
+                val (vinylMainColor, vinylInnerColor, vinylRimColor) = remember(vinylBaseColor) {
+                    deriveVinylPalette(vinylBaseColor)
+                }
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = vinylRevealAlpha
+                            val scale = lerp(0.88f, 1f, vinylRevealAlpha)
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                ) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val discRadius = size.minDimension * 0.45f
+                    val labelRadius = discRadius * 0.50f
+
+                    // 1. Sombra radial suave debajo del disco
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.50f),
+                                Color.Black.copy(alpha = 0.22f),
+                                Color.Transparent
+                            ),
+                            center = Offset(center.x, center.y + discRadius * 0.06f),
+                            radius = discRadius * 1.12f
+                        ),
+                        radius = discRadius * 1.12f,
+                        center = Offset(center.x, center.y + discRadius * 0.06f)
+                    )
+
+                    // 2. Cuerpo principal del vinilo derivado del color dominante del reproductor
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                vinylInnerColor,
+                                vinylMainColor,
+                                vinylInnerColor
+                            ),
+                            center = center,
+                            radius = discRadius
+                        ),
+                        radius = discRadius,
+                        center = center
+                    )
+
+                    // 3. Surcos concéntricos y micro-destellos que giran con el disco
+                    rotate(degrees = vinylRotationDegrees, pivot = center) {
+                        val grooveCount = 26
+                        val grooveStart = labelRadius * 1.06f
+                        val grooveEnd = discRadius * 0.96f
+                        val grooveStep = (grooveEnd - grooveStart) / grooveCount.toFloat()
+
+                        for (i in 0..grooveCount) {
+                            val r = grooveStart + i * grooveStep
+                            val isTrackGap = (i == 7 || i == 15 || i == 22)
+                            val strokeColor = when {
+                                isTrackGap -> Color.Black.copy(alpha = 0.28f)
+                                i % 2 == 0 -> Color.White.copy(alpha = 0.08f)
+                                else -> Color.Black.copy(alpha = 0.16f)
+                            }
+                            drawCircle(
+                                color = strokeColor,
+                                radius = r,
+                                center = center,
+                                style = Stroke(width = if (isTrackGap) 1.5.dp.toPx() else 0.75.dp.toPx())
+                            )
+                        }
+
+                        // Pequeños arcos de brillo sutil para hacer perceptible el giro
+                        val shimmerRadius = (grooveStart + grooveEnd) * 0.54f
+                        drawArc(
+                            color = Color.White.copy(alpha = 0.06f),
+                            startAngle = 15f,
+                            sweepAngle = 52f,
+                            useCenter = false,
+                            topLeft = Offset(center.x - shimmerRadius, center.y - shimmerRadius),
+                            size = Size(shimmerRadius * 2f, shimmerRadius * 2f),
+                            style = Stroke(width = (grooveEnd - grooveStart) * 0.22f)
+                        )
+                        drawArc(
+                            color = Color.White.copy(alpha = 0.05f),
+                            startAngle = 195f,
+                            sweepAngle = 52f,
+                            useCenter = false,
+                            topLeft = Offset(center.x - shimmerRadius, center.y - shimmerRadius),
+                            size = Size(shimmerRadius * 2f, shimmerRadius * 2f),
+                            style = Stroke(width = (grooveEnd - grooveStart) * 0.22f)
+                        )
+                    }
+
+                    // 4. Reflejo diagonal fijo de luz respecto a la pantalla (SweepGradient)
+                    val bandMidRadius = (labelRadius + discRadius) / 2f
+                    val bandWidth = discRadius - labelRadius
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            0.0f to Color.Transparent,
+                            0.07f to Color.White.copy(alpha = 0.10f),
+                            0.14f to Color.Transparent,
+                            0.46f to Color.Transparent,
+                            0.57f to Color.White.copy(alpha = 0.12f),
+                            0.67f to Color.Transparent,
+                            1.0f to Color.Transparent,
+                            center = center
+                        ),
+                        radius = bandMidRadius,
+                        center = center,
+                        style = Stroke(width = bandWidth)
+                    )
+
+                    // 5. Borde exterior sutilmente iluminado y anillo oscuro alrededor de la etiqueta central
+                    drawCircle(
+                        color = vinylRimColor,
+                        radius = discRadius - 1.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.34f),
+                        radius = labelRadius + 2.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 3.dp.toPx())
+                    )
+                }
+
+                // 0.45f del escenario = 50% del diámetro del vinilo (0.90f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize(0.45f)
+                        .onGloballyPositioned(reportRect)
+                        .clickable(onClick = onArtworkClick)
+                )
+            }
+        }
+    }
+}
+
+private fun deriveVinylPalette(baseColor: Color): Triple<Color, Color, Color> {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(baseColor.toArgb(), hsv)
+
+    // Tono principal del disco: ligeramente más luminoso y saturado para contrastar sobre el fondo
+    val mainHsv = hsv.copyOf()
+    mainHsv[1] = (mainHsv[1] * 1.15f).coerceIn(0.08f, 0.58f)
+    mainHsv[2] = (mainHsv[2] + 0.18f).coerceIn(0.28f, 0.50f)
+    val mainColor = Color(android.graphics.Color.HSVToColor(mainHsv))
+
+    val innerHsv = hsv.copyOf()
+    innerHsv[1] = (innerHsv[1] * 1.10f).coerceIn(0.08f, 0.52f)
+    innerHsv[2] = (innerHsv[2] + 0.10f).coerceIn(0.18f, 0.38f)
+    val innerColor = Color(android.graphics.Color.HSVToColor(innerHsv))
+
+    val rimHsv = hsv.copyOf()
+    rimHsv[1] = (rimHsv[1] * 0.70f).coerceIn(0.04f, 0.40f)
+    rimHsv[2] = (mainHsv[2] + 0.24f).coerceIn(0.55f, 0.85f)
+    val rimColor = Color(android.graphics.Color.HSVToColor(rimHsv)).copy(alpha = 0.52f)
+
+    return Triple(mainColor, innerColor, rimColor)
+}
+
+@Composable
+private fun VinylTonearmOverlay(
+    isPlaying: Boolean,
+    currentPositionMs: Long,
+    durationMs: Long,
+    modifier: Modifier = Modifier
+) {
+    val playbackProgress = (currentPositionMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat())
+        .coerceIn(0f, 1f)
+    // Calibrado para disco centrado en (0.50, 0.50), R = 0.45, rLabel = 0.225, pivote en (0.85, 0.09):
+    // En pausa (-20°): aguja en reposo fuera del borde del disco.
+    // En reproducción (-9° -> +8°): recorre desde el surco exterior hasta justo fuera de la etiqueta central.
+    val targetArmAngle = if (isPlaying) {
+        lerp(-9f, 8f, playbackProgress)
+    } else {
+        -20f
+    }
+    val animatedArmAngle by animateFloatAsState(
+        targetValue = targetArmAngle,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "vinyl_tonearm_angle"
+    )
+
+    Canvas(modifier = modifier) {
+        val s = size.minDimension
+        val pivot = Offset(x = size.width * 0.85f, y = size.height * 0.09f)
+        val shadowOffset = Offset(x = s * 0.010f, y = s * 0.016f)
+        val shadowColor = Color.Black.copy(alpha = 0.30f)
+        val armWhite = Color(0xFFF3F5F7)
+        val armSilver = Color(0xFFDDE2E7)
+
+        // Base fija del pivote
+        drawCircle(
+            color = shadowColor,
+            radius = s * 0.056f,
+            center = pivot + shadowOffset * 0.8f
+        )
+        drawCircle(
+            color = armSilver,
+            radius = s * 0.052f,
+            center = pivot
+        )
+
+        rotate(degrees = animatedArmAngle, pivot = pivot) {
+            // Contrapeso rectangular superior y cuello
+            val neckTop = pivot.y - s * 0.072f
+            val neckWidth = s * 0.022f
+            drawLine(
+                color = armWhite,
+                start = Offset(pivot.x, pivot.y),
+                end = Offset(pivot.x, neckTop),
+                strokeWidth = neckWidth,
+                cap = StrokeCap.Round
+            )
+
+            val weightWidth = s * 0.044f
+            val weightHeight = s * 0.052f
+            val weightTopLeft = Offset(
+                x = pivot.x - weightWidth / 2f,
+                y = pivot.y - s * 0.105f
+            )
+            val weightCorner = CornerRadius(s * 0.012f, s * 0.012f)
+            drawRoundRect(
+                color = shadowColor,
+                topLeft = weightTopLeft + shadowOffset * 0.65f,
+                size = Size(weightWidth, weightHeight),
+                cornerRadius = weightCorner
+            )
+            drawRoundRect(
+                color = armWhite,
+                topLeft = weightTopLeft,
+                size = Size(weightWidth, weightHeight),
+                cornerRadius = weightCorner
+            )
+
+            // Brazo curvo minimalista hacia la etiqueta central
+            val tip = Offset(x = pivot.x - s * 0.06f, y = pivot.y + s * 0.57f)
+            val armPath = Path().apply {
+                moveTo(pivot.x, pivot.y + s * 0.02f)
+                cubicTo(
+                    pivot.x + s * 0.016f, pivot.y + s * 0.18f,
+                    pivot.x + s * 0.022f, pivot.y + s * 0.37f,
+                    tip.x, tip.y
+                )
+            }
+            val shadowPath = Path().apply {
+                moveTo(pivot.x + shadowOffset.x, pivot.y + s * 0.02f + shadowOffset.y)
+                cubicTo(
+                    pivot.x + s * 0.016f + shadowOffset.x, pivot.y + s * 0.18f + shadowOffset.y,
+                    pivot.x + s * 0.022f + shadowOffset.x, pivot.y + s * 0.37f + shadowOffset.y,
+                    tip.x + shadowOffset.x, tip.y + shadowOffset.y
+                )
+            }
+            drawPath(
+                path = shadowPath,
+                color = shadowColor,
+                style = Stroke(
+                    width = s * 0.018f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+            drawPath(
+                path = armPath,
+                color = armWhite,
+                style = Stroke(
+                    width = s * 0.016f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+
+            // Cápsula / aguja redondeada en la punta inferior
+            val cartridgeWidth = s * 0.036f
+            val cartridgeHeight = s * 0.072f
+            val cartridgeCorner = CornerRadius(s * 0.016f, s * 0.016f)
+            rotate(degrees = 22f, pivot = tip) {
+                val cartTopLeft = Offset(
+                    x = tip.x - cartridgeWidth / 2f,
+                    y = tip.y - cartridgeHeight * 0.28f
+                )
+                drawRoundRect(
+                    color = shadowColor,
+                    topLeft = cartTopLeft + shadowOffset * 0.65f,
+                    size = Size(cartridgeWidth, cartridgeHeight),
+                    cornerRadius = cartridgeCorner
+                )
+                drawRoundRect(
+                    color = armWhite,
+                    topLeft = cartTopLeft,
+                    size = Size(cartridgeWidth, cartridgeHeight),
+                    cornerRadius = cartridgeCorner
+                )
+            }
+
+            // Tapa circular blanca superior del pivote
+            drawCircle(
+                color = armWhite,
+                radius = s * 0.038f,
+                center = pivot
+            )
         }
     }
 }
@@ -2169,9 +2853,73 @@ private fun WaveformArtworkOverlay(
 
 @Composable
 private fun ArtworkContent(
-    albumArtUri: String?,
+    song: Song,
+    highResSource: HighResArtworkSource?,
+    targetPx: Int,
+    listThumbnailPx: Int,
     iconSizeFraction: Float = 0.42f
 ) {
+    val context = LocalContext.current
+    val imageRequest = remember(context, song.id, song.albumArtUri, highResSource, targetPx, listThumbnailPx) {
+        val listThumbKey = song.albumArtUri
+            ?.takeIf { it.isNotBlank() }
+            ?.let { listArtworkMemoryCacheKey(it, listThumbnailPx) }
+
+        when (highResSource) {
+            null -> {
+                if (listThumbKey != null) {
+                    ImageRequest.Builder(context)
+                        .data(song.albumArtUri)
+                        .size(listThumbnailPx, listThumbnailPx)
+                        .precision(Precision.INEXACT)
+                        .memoryCacheKey(listThumbKey)
+                        .placeholderMemoryCacheKey(listThumbKey)
+                        .crossfade(false)
+                        .build()
+                } else {
+                    null
+                }
+            }
+
+            is HighResArtworkSource.EmbeddedBytes -> {
+                ImageRequest.Builder(context)
+                    .data(highResSource.bytes)
+                    .size(targetPx, targetPx)
+                    .precision(Precision.INEXACT)
+                    .memoryCacheKey(playerArtworkHiResMemoryCacheKey(song.id, targetPx))
+                    .placeholderMemoryCacheKey(listThumbKey)
+                    .crossfade(false)
+                    .build()
+            }
+
+            is HighResArtworkSource.LoadedBitmap -> {
+                ImageRequest.Builder(context)
+                    .data(highResSource.bitmap)
+                    .size(targetPx, targetPx)
+                    .precision(Precision.INEXACT)
+                    .memoryCacheKey(playerArtworkHiResMemoryCacheKey(song.id, targetPx))
+                    .placeholderMemoryCacheKey(listThumbKey)
+                    .crossfade(false)
+                    .build()
+            }
+
+            HighResArtworkSource.None -> {
+                if (!song.albumArtUri.isNullOrBlank()) {
+                    ImageRequest.Builder(context)
+                        .data(song.albumArtUri)
+                        .size(targetPx, targetPx)
+                        .precision(Precision.INEXACT)
+                        .memoryCacheKey(playerArtworkUriMemoryCacheKey(song.id, targetPx))
+                        .placeholderMemoryCacheKey(listThumbKey)
+                        .crossfade(false)
+                        .build()
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
@@ -2182,11 +2930,12 @@ private fun ArtworkContent(
             tint = LarkTextSecondary.copy(alpha = 0.4f),
             modifier = Modifier.size((maxWidth * iconSizeFraction).coerceIn(22.dp, 96.dp))
         )
-        if (!albumArtUri.isNullOrBlank()) {
+        if (imageRequest != null) {
             AsyncImage(
-                model = albumArtUri,
+                model = imageRequest,
                 contentDescription = "Carátula del álbum",
                 contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -2577,7 +3326,10 @@ private fun VisualizerPickerDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 VisualizerStyle.entries.forEach { style ->
                     val selected = currentStyle == style
                     Row(

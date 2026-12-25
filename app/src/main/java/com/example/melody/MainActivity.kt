@@ -97,6 +97,8 @@ fun MelodyApp(
                 onSkipPrevious = playerViewModel::skipToPrevious,
                 onToggleFavorite = playerViewModel::toggleFavorite,
                 onSelectQueueIndex = playerViewModel::playQueueItemAt,
+                onClearQueueExceptCurrent = playerViewModel::clearQueueExceptCurrent,
+                onMoveQueueItem = playerViewModel::moveQueueItem,
                 onSetPlaybackSpeed = playerViewModel::setPlaybackSpeed,
                 onSetSleepTimer = playerViewModel::setSleepTimer,
                 onSetVisualizerStyle = playerViewModel::setVisualizerStyle,
